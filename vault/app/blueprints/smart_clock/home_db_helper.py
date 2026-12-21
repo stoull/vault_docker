@@ -35,7 +35,8 @@ def read_current_climate(location_id):
     minutes_ago_utc = current_utc - timedelta(minutes=30)
 
     device_id = location_id
-    city_id = 6958812
+    city_id = 1798715 
+    #city_id = 6958812
 
     # location_id 1 pi 客厅对应device_id为1 及 10
     # location_id 2 和 3 共用同一个设备, pico 冰箱 

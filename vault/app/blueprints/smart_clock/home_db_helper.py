@@ -35,8 +35,7 @@ def read_current_climate(location_id):
     minutes_ago_utc = current_utc - timedelta(minutes=30)
 
     device_id = location_id
-    city_id = 1798715 
-    #city_id = 6958812
+    city_id = 1798715
 
     # location_id 1 pi 客厅对应device_id为1 及 10
     # location_id 2 和 3 共用同一个设备, pico 冰箱 
@@ -114,11 +113,11 @@ def read_current_climate(location_id):
                 res_dic["humidity"] = dht22.humidity
 
             if weather:
-                res_dic["weather"] = weather.weather_type.main
-                res_dic["weather_code"] = weather.weather_type.weather_id
-                res_dic["weather_des"] = weather.weather_type.description
-                res_dic["weather_icon"] = weather.weather_type.icon
-
+                if weather.weather_type is not None:
+                    res_dic["weather"] = weather.weather_type.main
+                    res_dic["weather_code"] = weather.weather_type.weather_id
+                    res_dic["weather_des"] = weather.weather_type.description
+                    res_dic["weather_icon"] = weather.weather_type.icon
 
                 res_dic["outdoors_temp"] = weather.temp
                 res_dic["outdoors_feels_like"] = weather.feels_like

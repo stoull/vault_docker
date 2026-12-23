@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>404 · Smart Clock 前端尚未部署</title>
+  <link rel="stylesheet" href="/smart-clock-404.css">
+</head>
+<body>
+<main>
+  <header>
+    <span class="brand"><span class="clock" aria-hidden="true"></span>Smart Clock</span>
+    <span class="status">HTTP 404</span>
+  </header>
+  <h1>还没找到时钟首页</h1>
+  <p>Nginx 已收到请求，但在挂载目录中找不到 <code>index.html</code>。请将前端构建产物放到下面的宿主机目录。</p>
+  <section aria-label="目录挂载关系">
+    <div><span>宿主机目录</span><code>vault_docker/nginx/www/dist/smart_clock/</code></div>
+    <div><span>容器内目录</span><code>/usr/share/nginx/www/dist/smart_clock/</code></div>
+  </section>
+  <h2>部署 Smart Clock</h2>
+  <ol>
+    <li>在 <code>path/to/your/iclock</code> 项目构建前端。已有最新的 <code>build/</code> 时可跳过。
+      <pre><code>cd path/to/your/iclock
+npm ci
+npm run build</code></pre>
+    </li>
+    <li>在 <strong>vault_docker 项目根目录</strong> 打开终端。目录不存在时，第一条命令会自动创建它。
+      <pre><code>mkdir -p nginx/www/dist/smart_clock/
+rsync -av path/to/your/iclock/build/ nginx/www/dist/smart_clock/</code></pre>
+    </li>
+    <li>确认 <code>smart_clock/index.html</code> 和 <code>smart_clock/static/</code> 在同一层。复制的是 <code>build/</code> 里的内容，无需重启容器。</li>
+  </ol>
+  <footer><a href="/">重新加载首页 <span aria-hidden="true">↻</span></a><small>服务端口 8010</small></footer>
+</main>
+</body>
+</html>

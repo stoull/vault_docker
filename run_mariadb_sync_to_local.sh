@@ -1,70 +1,73 @@
 #!/bin/bash
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/mariadb/backup-common.sh"
 
-# 配置信息
-source '/Users/hut/passwords/db_password'
+: "${SERVER_USER:?}" "${SERVER_IP:?}" "${SERVER_SSH_PORT:?}" "${SERVER_BACKUP_PATH:?}"
+[[ $SERVER_BACKUP_PATH =~ ^/[a-zA-Z0-9_./-]+$ ]] || fail "请使用不含空格的绝对备份目录"
+remote="$SERVER_USER@$SERVER_IP"
+latest=$(ssh -p "$SERVER_SSH_PORT" "$remote" \
+    "cd '$SERVER_BACKUP_PATH' && ls -1t vault_business_*.sql.gz 2>/dev/null | head -1")
+[[ $latest =~ ^vault_business_[0-9]{8}_[0-9]{6}\.sql\.gz$ ]] || fail "未找到业务库备份，请先运行新版服务器备份脚本"
 
-# 启用错误时退出
-set -e
+snapshot_dir=${LOCAL_BACKUP_DIR:-"$HOME/mariadb_sync_backups"}
+mkdir -p "$snapshot_dir"
+work=$(mktemp -d "$snapshot_dir/.sync.XXXXXXXX")
+lock="$snapshot_dir/.lock"
+locked=0
+restoring=0
+client() { mariadb --defaults-file="$work/client.cnf" --binary-mode "$@"; }
 
-# 错误处理函数
-error_exit() {
-    echo "错误: $1" >&2
-    exit 1
-}
-
-# 检查必需的环境变量
-required_vars=(
-    "SERVER_USER" "SERVER_IP" "SERVER_BACKUP_PATH"
-    "LOCAL_DB_HOST" "LOCAL_DB_USER" "LOCAL_DB_PASS"
-    "SERVER_SSH_PORT"
-)
-for var in "${required_vars[@]}"; do
-    if [ -z "${!var}" ]; then
-        error_exit "缺少必需的环境变量: $var"
+cleanup() {
+    local status=$?
+    trap - EXIT
+    trap '' INT TERM HUP
+    if [[ $restoring == 1 ]]; then
+        echo "导入中断，正在从本地快照恢复..." >&2
+        if client < "$snapshot"; then
+            echo "已回滚本地业务库" >&2
+        else
+            echo "自动回滚失败，请停止写入并手动恢复: $snapshot" >&2
+        fi
+        status=1
     fi
-done
+    rm -rf -- "$work"
+    if [[ $locked == 1 ]]; then rmdir "$lock"; fi
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+mkdir "$lock" || fail "同步任务正在运行或存在遗留锁: $lock"
+locked=1
+write_client_config "${LOCAL_DB_HOST:?}" "${LOCAL_DB_USER:?}" "${LOCAL_DB_PASS:?}"
 
-echo "正在查找最新备份..."
-# 获取最新的备份文件
-LATEST_BACKUP=$(ssh -p ${SERVER_SSH_PORT} ${SERVER_USER}@${SERVER_IP} "ls -t ${SERVER_BACKUP_PATH}/*.sql.gz 2>/dev/null | head -1") || error_exit "无法获取备份文件列表"
+echo "下载 $latest"
+scp "$remote:${SERVER_BACKUP_PATH%/}/$latest" "$work/remote.sql.gz"
+gzip -dc "$work/remote.sql.gz" > "$work/remote.sql"
+validate_dump "$work/remote.sql" "${databases[*]}" || fail "备份格式错误、包含其他库或文件不完整"
 
-if [ -z "$LATEST_BACKUP" ]; then
-    error_exit "未找到备份文件"
+# MariaDB DDL 不能整体回滚。保存可独立执行的快照，包括原来不存在的库。
+present=$(client -N -B -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA
+    WHERE SCHEMA_NAME IN ('vault_db','image_db','home_db') ORDER BY SCHEMA_NAME")
+existing=()
+while IFS= read -r db; do
+    if [[ -n $db ]]; then existing+=("$db"); fi
+done <<< "$present"
+{
+    echo 'SET FOREIGN_KEY_CHECKS=0;'
+    for db in "${databases[@]}"; do printf 'DROP DATABASE IF EXISTS `%s`;\n' "$db"; done
+    echo 'SET FOREIGN_KEY_CHECKS=1;'
+} > "$work/rollback.sql"
+if [[ -n $present ]]; then
+    dump_databases "${existing[@]}" > "$work/local.sql"
+    validate_dump "$work/local.sql" "${existing[*]}" || fail "本地快照校验失败，取消同步"
+    cat "$work/local.sql" >> "$work/rollback.sql"
 fi
+snapshot="$snapshot_dir/before_$(date +%Y%m%d_%H%M%S)_$$.sql"
+mv "$work/rollback.sql" "$snapshot"
+echo "本地恢复快照: $snapshot"
 
-echo "找到备份:  $LATEST_BACKUP"
-
-# 下载备份文件
-echo "正在下载备份文件..."
-BACKUP_FILE=$(basename ${LATEST_BACKUP})
-scp ${SERVER_USER}@${SERVER_IP}:${LATEST_BACKUP} /tmp/ || error_exit "下载失败"
-
-# 解压
-echo "正在解压..."
-gunzip -f /tmp/${BACKUP_FILE} || error_exit "解压失败"
-SQL_FILE="/tmp/${BACKUP_FILE%.gz}"
-
-# 检查解压后的文件是否存在
-if [ ! -f "$SQL_FILE" ]; then
-    error_exit "解压后的 SQL 文件不存在"
-fi
-
-# 删除本地数据库并重新创建
-echo "正在删除旧数据库..."
-mariadb -h ${LOCAL_DB_HOST} -u ${LOCAL_DB_USER} -p${LOCAL_DB_PASS} << EOF || error_exit "删除数据库失败"
-SET FOREIGN_KEY_CHECKS=0;
-DROP DATABASE IF EXISTS home_db;
-DROP DATABASE IF EXISTS image_db;
-DROP DATABASE IF EXISTS vault_db;
-SET FOREIGN_KEY_CHECKS=1;
-EOF
-
-# 导入数据
-echo "正在导入数据..."
-mariadb -h ${LOCAL_DB_HOST} -u ${LOCAL_DB_USER} -p${LOCAL_DB_PASS} < ${SQL_FILE} || error_exit "导入数据失败"
-
-# 清理临时文件
-echo "正在清理临时文件..."
-rm -f ${SQL_FILE}
-
-echo "✅ Database sync completed successfully!"
+# 常规导入只替换 dump 中的对象。仅在失败回滚时才按快照重建业务库。
+restoring=1
+client < "$work/remote.sql"
+restoring=0
+echo "业务库同步完成"

@@ -1,24 +1,13 @@
-#图片服务器服务
+# Smart Clock
 server {
-    listen ${NGINX_VAULT_SMART_CLOCK_PORT} ssl;
-    listen [::]:${NGINX_VAULT_SMART_CLOCK_PORT} ssl;
+    listen ${NGINX_VAULT_SMART_CLOCK_PORT}${SSL_LISTEN};
+    listen [::]:${NGINX_VAULT_SMART_CLOCK_PORT}${SSL_LISTEN};
     server_name ${NGINX_HOST} default_server;
 
-    # 证书路径（由脚本生成或挂载）
-    ssl_certificate     ${SSL_CERT_PATH};
-    ssl_certificate_key ${SSL_KEY_PATH};
-
-    # TLS 基础设置
-    ssl_session_timeout 1h;                 #缓存有效期
-    ssl_session_cache   shared:SSL:10m;
-    ssl_protocols       TLSv1.2 TLSv1.3;    #安全链接可选的加密协议
-    # ssl_protocols TLSv1 TLSv1.1 TLSv1.2;       # 支持旧协议
-    ssl_ciphers         HIGH:!aNULL:!MD5;   #加密算法
-    # ssl_ciphers 'ECDHE-RSA-AES128-GCM-SHA256:...'; # 兼容性更好的加密套件
-    ssl_prefer_server_ciphers on;           #优先使用服务器端的加密算法
+    include /etc/nginx/conf.d/parts/transport.conf;
 
     # 安全头片段
-    include /etc/nginx/snippets/security.conf;
+    include /etc/nginx/conf.d/parts/security.conf;
 
     root ${WEB_ROOT}/dist/smart_clock;
 
@@ -31,10 +20,21 @@ server {
         try_files $uri $uri/ =404;
     }
 
-    error_page 404 /404.html;
+    # 显式查找入口，避免目录存在但为空时触发目录索引 403。
+    location ~ ^/(index\.html)?$ {
+        include /etc/nginx/snippets/cors_headers.conf;
+        try_files /index.html /index.htm =404;
+        error_page 404 /smart-clock-404.html;
+    }
 
-    location = /404.html {
+    location = /smart-clock-404.html {
         internal;
+        root /etc/nginx/snippets;
+        add_header Cache-Control "no-store" always;
+    }
+
+    location = /smart-clock-404.css {
+        root /etc/nginx/snippets;
     }
 
     # 禁止访问隐藏文件

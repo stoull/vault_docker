@@ -12,3 +12,8 @@ __pycache__
 Thumbs.db
 
 .env
+.env.*
+conf.d/
+certs/
+reference/
+www/

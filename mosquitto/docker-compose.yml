@@ -1,15 +1,20 @@
-version: '3.8'
-
 services:
   mosquitto:
-    image: eclipse-mosquitto:latest
+    image: eclipse-mosquitto:2.0.22-openssl
+    pull_policy: if_not_present
     container_name: mosquitto
     restart: unless-stopped
+    command: ["/bin/sh", "/usr/local/bin/start-mosquitto.sh"]
+    environment:
+      MOSQUITTO_USERNAME: ${MOSQUITTO_USERNAME:-admin}
+      MOSQUITTO_PASSWORD: ${MOSQUITTO_PASSWORD:-}
+      MOSQUITTO_REQUIRE_TLS: "false"
     ports:
       - "1883:1883"   # MQTT
       - "8883:8883"   # MQTT over SSL
-      - "9001:9001"   # WebSocket
+      - "9010:9010"   # WebSocket
     volumes:
+      - ./start.sh:/usr/local/bin/start-mosquitto.sh:ro
       - ./config:/mosquitto/config
       - ./data:/mosquitto/data
       - ./log:/mosquitto/log

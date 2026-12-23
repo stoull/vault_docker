@@ -26,31 +26,23 @@
 
 ## 快速开始
 
-### 1.  初始化环境
+在项目根目录的 .env 设置 MOSQUITTO_USERNAME 和 MOSQUITTO_PASSWORD。默认用户 admin 的权限由 config/acl.conf 定义。修改用户名时请同时检查 ACL。
 
-```bash
-chmod +x init.sh generate-certs.sh manage-users.sh test-client.py
-./init.sh
+```sh
+docker compose up -d mosquitto
+docker compose logs --tail 30 mosquitto
 ```
 
-这将自动完成：
-- 创建目录结构
-- 生成 SSL 证书
-- 启动 Mosquitto 容器
-- 创建默认用户
+启动时 start.sh 使用镜像内的 mosquitto_passwd 生成 config/passwd。缺失、空文件或同名空目录会自动初始化，非空目录会保留并报错。已有非空文件保留，修改 .env 不会重置账号或密码。要更新已有用户，请用交互方式输入新密码并同步修改客户端配置。
 
-### 2. 验证服务
-
-```bash
-docker-compose ps
-docker logs mosquitto
+```sh
+docker compose exec mosquitto mosquitto_passwd /mosquitto/config/passwd admin
+docker compose kill -s HUP mosquitto
 ```
 
-## 端口说明
+本地无证书时只启用 1883 和 9010，需要在可信网络使用。提供全部证书后同时启用 8883 和 9011。生产覆盖文件强制要求 certs/ca.crt、certs/server.crt 和 certs/server.key。启动脚本不会创建或覆盖证书。
 
-- **1883**: MQTT (无 SSL，需要认证)
-- **8883**: MQTT over SSL/TLS
-- **9001**: WebSocket
+若只使用子目录的独立 Compose，从项目根目录执行 `docker compose --env-file .env -f mosquitto/docker-compose.yml up -d`，不要和主项目同时启动同名容器。
 
 ## 用户管理
 

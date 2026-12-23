@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, Integer,BigInteger, Float, String, DateTime, ForeignKey, Text, Index, Numeric
+from sqlalchemy import Boolean, Column, Integer,BigInteger, Float, String, DateTime, ForeignKey, Text, Index, Numeric
 from sqlalchemy.orm import declarative_base, relationship
 from sqlalchemy.orm import relationship, sessionmaker
 from datetime import datetime, timezone
@@ -36,12 +36,18 @@ class SunriseSunset(Base):
 
 
 class City(Base):
-    """城市信息表 - 只由实时天气数据接口填充"""
+    """天气地点表，历史记录保留原有主键"""
     # https://api.openweathermap.org/data/2.5/forecast?lat=22.63404&lon=113.81842&appid=your_code&cnt=40&lang=zh
     # [5天内，每3个小时的预报 - 接口说明文档](https: // openweathermap.org / forecast5)
     __tablename__ = 'weather_cities'
 
-    id = Column(Integer, primary_key=True, comment='城市ID')
+    id = Column(Integer, primary_key=True, autoincrement=True, comment='本地地点ID')
+    location_key = Column(String(100), unique=True, comment='配置标识，旧记录为空')
+    owm_city_id = Column(Integer)
+    owm_city_name = Column(String(100))
+    is_active = Column(Boolean, nullable=False, server_default="0")
+    forecast_pending = Column(Boolean, nullable=False, server_default="0")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     name = Column(String(100), nullable=False, comment='城市名称')
     country = Column(String(10), comment='国家代码')
     latitude = Column(Float, comment='纬度')

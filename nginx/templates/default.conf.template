@@ -2,34 +2,12 @@ upstream flask_app {
     server ${BACKEND_HOST}:${BACKEND_PORT};
 }
 
-# 定义允许的 动态 Origin 列表
-map $http_origin $cors_origin {
-    default "";
-
-    # 允许8000-9000范围内的端口
-    ~^http://ahut\.site(:80)?$ $http_origin;
-    ~^http://ahut\.site:(8000|8010|8020|9000)$ $http_origin;
-
-    ~^https://ahut\.site(:443)?$ $http_origin;
-    ~^https://ahut\.site:(8000|8010|8020|9000)$ $http_origin;
-
-    ~^http://localhost:(3000|5000|3001)$ $http_origin;
-}
-
-# 动态设置缓存时间
-map $http_origin $cors_max_age {
-    default "0";
-    ~^https?://ahut\.site(:[0-9]+)?$ "86400";
-    ~^http://localhost(:[0-9]+)?$ "3600";
-}
+include /etc/nginx/conf.d/parts/cors.conf;
 
 server {
     listen ${NGINX_PORT};
 	listen [::]:${NGINX_PORT};
-    server_name ${NGINX_HOST} www.${NGINX_HOST} localhost default_server;
-
-    # 安全头片段
-    # include /etc/nginx/snippets/security.conf;
+    server_name ${DEFAULT_NAMES} default_server;
 
     root ${WEB_ROOT};
 
@@ -50,6 +28,7 @@ server {
     }
 
     location /vault/ {
+        include /etc/nginx/conf.d/parts/proxy-cors.conf;
         proxy_pass http://flask_app;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -60,6 +39,7 @@ server {
     }
 
     location /api/ {
+        include /etc/nginx/conf.d/parts/proxy-cors.conf;
         proxy_pass http://flask_app;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;

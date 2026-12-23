@@ -1,0 +1,17 @@
+# Docker Compose 2.24.4+，覆盖本地回环端口，避免保留重复映射。
+services:
+  mosquitto:
+    environment:
+      MOSQUITTO_REQUIRE_TLS: "true"
+  nginx:
+    environment:
+      NGINX_ENV: production
+    ports: !override
+      - "80:80"
+      - "443:443"
+      - "8000:8000"
+      - "8010:8010"
+      - "8050:8050"
+      - "9000:9000"
+    volumes:
+      - ./nginx/certs:/etc/nginx/certs:ro

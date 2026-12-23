@@ -10,26 +10,32 @@ services:
       - "9090:9090"
     env_file:
       - .env
+    environment:
+      DB_ROOT_PASSWORD: ""
+      MARIADB_ROOT_PASSWORD: ""
     volumes:
       - ${SHARED_DATA_PATH}:/app/shared_data
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
     depends_on:
-      - mariadb
-      - nginx
+      db-init:
+        condition: service_completed_successfully
     networks:
       - app-network
 
   mqtt_client:
-    # build: ./mqtt_client
-    image: stoull/mqtt_client:0.3
-    pull_policy: if_not_present  # 或者使用 if_not_present, always, never
+    build: ./mqtt_client
+    image: vault-mqtt-client:project
+    pull_policy: never
     container_name: mqtt_client
     restart: unless-stopped
     ports:
       - "8044:8044"
     env_file:
       - ./mqtt_client/.env
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
     volumes:
       # - ./mqtt_client/logs:/app/logs
       - /etc/timezone:/etc/timezone:ro
@@ -44,24 +50,21 @@ services:
     restart: unless-stopped
     ports:
       - "${DB_PORT:-3306}:3306"
-    env_file:
-      - .env # 从 .env 文件加载环境变量 容器环境变量默认加载.env 文件, 指定其他文件不会加载到容器环境变量中
-    # 如果上面文件 .env 中的变量名和容器需要的变量名一致，就不需要下面的 environment 了
-    # 如果使用其它的文件名如mariadb.env,里面的变量不会自动加载到容器环境变量中，下面的都会使用默认值
-    # 环境变量加载优先级：
-      # 1. environment 中直接定义的变量
-      # 2. env_file 中加载的变量
     environment:
-      DB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-admin} # 如果变量不存在，使用默认值
-      DB_DATABASE: ${DB_DATABASE:-mydb}
-      DB_USER: ${DB_USER:-admin}
-      DB_PASSWORD: ${DB_PASSWORD:-admin}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-${DB_ROOT_PASSWORD:?请设置数据库管理员密码}}
       TZ: Asia/Shanghai
+    healthcheck:
+      # 临时初始化实例禁用 TCP，等正式实例监听后再同步用户。
+      test: ["CMD", "healthcheck.sh", "--connect"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
     volumes:
       - ./mariadb/data:/var/lib/mysql
+      - mariadb-socket:/run/mysqld
       - ./mariadb/config:/etc/mysql/conf.d
       - ./mariadb/initdb:/docker-entrypoint-initdb.d
-      - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
     networks:
       - app-network
@@ -70,38 +73,61 @@ services:
       - --collation-server=utf8mb4_unicode_ci
       - --max_connections=1000
 
+  # 在新库和已有库上执行同一份幂等检查，失败时阻止依赖服务首次启动。
+  db-init:
+    image: mariadb:latest
+    pull_policy: if_not_present
+    restart: "no"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    networks:
+      - app-network
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-${DB_ROOT_PASSWORD:?请设置数据库管理员密码}}
+      DB_USER: ${DB_USER:?}
+      DB_PASSWORD: ${DB_PASSWORD:?}
+      DB_DATABASE: ${DB_DATABASE:?}
+      DB_DATABASE_IMAGE: ${DB_DATABASE_IMAGE:?}
+      DB_DATABASE_HOME_CLIMATE: ${DB_DATABASE_HOME_CLIMATE:?}
+    volumes:
+      - mariadb-socket:/run/mysqld:ro
+      - ./mariadb/sync-databases.sh:/sync-databases.sh:ro
+    entrypoint: ["bash", "/sync-databases.sh"]
+
   # Nginx代理服务器
   nginx:
-    # build: ./nginx
-    image: stoull/vault-nginx:latest
-    pull_policy: if_not_present
+    build: ./nginx
+    image: vault-nginx:project
+    pull_policy: never
     container_name: nginx
     restart: unless-stopped
+    depends_on:
+      - app
+      - mqtt_client
     ports:
-      - "80:80"
-      - "443:443"
-      - "8000:8000"
-      - "8010:8010"
-      - "8050:8050"
-      - "9000:9000"
+      - "127.0.0.1:80:80"
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:8010:8010"
+      - "127.0.0.1:8050:8050"
+      - "127.0.0.1:9000:9000"
     env_file:
-        - ./nginx/.env
+      - ./nginx/.env
+    environment:
+      NGINX_ENV: local
     volumes:
-      - ./nginx/www:/usr/share/nginx/www:ro # read-only（只读）
-      - ./nginx/certs:/etc/nginx/certs # read-only（只读）
-      - ./nginx/conf.d:/etc/nginx/conf.d
-      - ./nginx/templates:/etc/nginx/templates
-      - ./nginx/snippets:/etc/nginx/snippets
+      - ./nginx/www:/usr/share/nginx/www:ro
+      - ./nginx/templates:/opt/vault-nginx/templates:ro
+      - ./nginx/environments:/opt/vault-nginx/environments:ro
+      - ./nginx/snippets:/etc/nginx/snippets:ro
       - ${SHARED_DATA_PATH}:/usr/share/nginx/shared_data:ro # read-only（只读）
-      - nginx-logs:/var/log/nginx	# 日志卷 - Docker 自动管理
+      - nginx-logs:/var/log/nginx # 日志卷 - Docker 自动管理
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
-#    depends_on:
-#      - flask-app
     networks:
       - app-network
     healthcheck:
-      test: [ "CMD", "curl", "-f", "http://localhost" ]
+      test: [ "CMD", "curl", "-f", "http://localhost/health" ]
       interval: 60s
       timeout: 10s
       retries: 3
@@ -111,17 +137,18 @@ services:
     pull_policy: if_not_present
     container_name: mosquitto
     restart: unless-stopped
-    env_file:
-      - .env
+    command: ["/bin/sh", "/usr/local/bin/start-mosquitto.sh"]
     environment:
-      - MOSQUITTO_USERNAME=admin
-      - MOSQUITTO_PASSWORD=${MOSQUITTO_PASSWORD}  # 从.env文件读取
+      MOSQUITTO_USERNAME: ${MOSQUITTO_USERNAME:-admin}
+      MOSQUITTO_PASSWORD: ${MOSQUITTO_PASSWORD:-}
+      MOSQUITTO_REQUIRE_TLS: "false"
     ports:
       - "${MQTT_PORT:-1883}:1883"     # MQTT
       - "${MQTTS_PORT:-8883}:8883"    # MQTT over SSL
       - "${MQTT_WebSocket_PORT:-9010}:9010" # WebSocket
       - "${MQTTS_WebSocket_PORT:-9011}:9011" # WebSocket
     volumes:
+      - ./mosquitto/start.sh:/usr/local/bin/start-mosquitto.sh:ro
       - ./mosquitto/config:/mosquitto/config
       - ./mosquitto/data:/mosquitto/data
       - ./mosquitto/log:/mosquitto/log
@@ -137,5 +164,6 @@ networks:
 
 # Docker 自动管理 卷
 volumes:
+  mariadb-socket:
   nginx-logs:
     driver: local

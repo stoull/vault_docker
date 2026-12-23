@@ -46,7 +46,7 @@ public final class AdvancedFileLogHandler: LogHandler {
         }
         
         fileHandle = try FileHandle(forWritingTo: fileURL)
-        fileHandle?.seekToEndOfFile()
+        try fileHandle?.seekToEnd()
     }
     
     public func log(level: Logger.Level,

@@ -1,8 +1,20 @@
+本地 HTTP 和生产 HTTPS 使用不同的 Compose 配置。部署前请查看 [Nginx 部署说明](nginx/ReadMe.md)。
+
 * `docker compose up`
 * `docker compose up -d`
 * `docker compose down`
 * `mariadb -h 127.0.0.1 -P 3306 -u root -p`
 * `docker exec -it mariadb-server bash`
+
+
+更改代码后，这些命令只在本地构建镜像，不会上传 Docker Hub。
+cd ~/Documents/docker_projects/vault_docker
+docker build -t stoull/vault-app:0.3 ./vault
+docker build -t stoull/mqtt_client:0.3 ./mqtt_client
+docker compose build nginx
+
+./build-multiarch.sh 这个会构建并上传  Docker Hub。
+
 
 待做
 

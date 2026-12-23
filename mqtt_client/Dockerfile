@@ -45,18 +45,14 @@ LABEL maintainer="Hut <strongwindcarrywater@gmail.com>" \
 #     libc6 \
 #     && rm -rf /var/lib/apt/lists/*
 
-# 声明卷挂载点，docker-compose 可以实际挂载这些卷
-VOLUME ["/app/logs"]
-
 # 创建非 root 用户
 RUN useradd -u 1100 -m -s /bin/bash mqtt_client
 
 # 设置工作目录
 WORKDIR /app
 
-# 创建必要的目录
-# 相对于WORKDIR的相对路径,即/app/shared_data
-RUN mkdir -p logs/server.log
+# 仅创建父目录，日志文件由 Swift 在首次写入时创建。
+RUN mkdir -p /app/logs
 
 # 从构建阶段复制编译好的二进制文件
 COPY --from=builder /app/.build/release/MQTTServerApp* /app/
@@ -67,6 +63,7 @@ COPY --from=builder /app/.build/release/MQTTServerApp* /app/
 
 # 修改文件所有者
 RUN chown -R mqtt_client:mqtt_client /app
+VOLUME ["/app/logs"]
 
 # 切换到非 root 用户
 USER mqtt_client

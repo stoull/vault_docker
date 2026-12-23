@@ -20,6 +20,7 @@ nginx/conf.d/
 # ==== 环境和IDE ====
 # Environments
 .env
+.env*.swp
 .venv
 env/
 venv/
@@ -52,7 +53,8 @@ nginx/log/
 
 # mqtt mosquitto 数据
 /mosquitto/config/passwd
-/mosquitto/config/passwd.backup.oMeafB
+/mosquitto/config/passwd.backup.*
+/mosquitto/config/.passwd.*
 /mosquitto/certs/
 /mosquitto/data/
 /mosquitto/log/

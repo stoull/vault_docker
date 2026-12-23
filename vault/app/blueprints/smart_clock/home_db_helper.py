@@ -1,7 +1,7 @@
 
 from .home_db import db_manager
 from .home_model import HomeClimate, Fridge, SensorDHT22, EnvironmentReadings
-from .weather_models import WeatherRealtime, WeatherForecast
+from .weather_models import WeatherRealtime, City
 from .device_models import SystemDeviceSnapshot
 
 import pytz
@@ -35,7 +35,6 @@ def read_current_climate(location_id):
     minutes_ago_utc = current_utc - timedelta(minutes=30)
 
     device_id = location_id
-    city_id = 1798715
 
     # location_id 1 pi 客厅对应device_id为1 及 10
     # location_id 2 和 3 共用同一个设备, pico 冰箱 
@@ -58,10 +57,10 @@ def read_current_climate(location_id):
                 EnvironmentReadings.created_at.desc()
             ).first()
 
-            weather = session.query(WeatherRealtime).filter(
+            weather = session.query(WeatherRealtime).join(City, WeatherRealtime.city_id == City.id).filter(
                 WeatherRealtime.created_at >= minutes_ago_utc,
                 WeatherRealtime.created_at <= current_utc,
-                WeatherRealtime.city_id == city_id
+                City.is_active.is_(True)
             ).order_by(
                 WeatherRealtime.created_at.desc()
             ).first()

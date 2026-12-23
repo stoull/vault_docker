@@ -1,0 +1,71 @@
+server {
+    listen 443${SSL_LISTEN};
+	listen [::]:443${SSL_LISTEN};
+    server_name ${NGINX_HOST} www.${NGINX_HOST} default_server;
+
+    include /etc/nginx/conf.d/parts/transport.conf;
+
+    # 安全头片段
+    include /etc/nginx/conf.d/parts/security.conf;
+
+    root ${WEB_ROOT};
+
+    # 指定索引文件顺序
+    index index.html index.htm;
+
+    location / {
+        # CORS 配置
+        include /etc/nginx/snippets/cors_headers.conf;
+        try_files $uri $uri/ =404;
+    }
+
+    error_page 404 /404.html;
+
+    location = /404.html {
+        internal;
+    }
+
+    location /vault/ {
+        include /etc/nginx/conf.d/parts/proxy-cors.conf;
+        proxy_pass http://flask_app;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Server $host;
+        proxy_set_header Origin $http_origin;
+    }
+
+    location /api/ {
+        include /etc/nginx/conf.d/parts/proxy-cors.conf;
+        proxy_pass http://flask_app;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Server $host;
+        proxy_set_header Origin $http_origin;
+
+        # 超时设置
+        proxy_connect_timeout 120s;
+        proxy_send_timeout 120s;
+        proxy_read_timeout 120s;
+    }
+
+    location ^~ /.well-known/ {
+        # 使用默认的root 即/usr/share/nginx/www/.well-known/;
+    }
+
+	location = /.well-known/pki-validation/ {
+		# 使用默认的root  即/var/www/.well-known/pki-validation;
+	}
+
+    # 健康检查
+    location /health {
+        access_log off;
+        add_header Content-Type text/plain;
+        return 200 "healthy\n";
+    }
+}

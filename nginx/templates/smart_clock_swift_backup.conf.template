@@ -1,21 +1,12 @@
 server {
-    listen 8050 ssl;
-	listen [::]:8050 ssl;
+    listen ${NGINX_VAULT_SWIFT_PORT}${SSL_LISTEN};
+	listen [::]:${NGINX_VAULT_SWIFT_PORT}${SSL_LISTEN};
     server_name default_server www.default_server default_server;
 
-    # 证书路径（由脚本生成或挂载）
-    ssl_certificate     /etc/nginx/certs/server.pem;
-    ssl_certificate_key /etc/nginx/certs/server.key;
-
-    # TLS 基础设置
-    ssl_session_timeout 1h;                 #缓存有效期
-    ssl_session_cache   shared:SSL:10m;
-    ssl_protocols       TLSv1.2 TLSv1.3;    #安全链接可选的加密协议
-    ssl_ciphers         HIGH:!aNULL:!MD5;   #加密算法
-    ssl_prefer_server_ciphers on;           #优先使用服务器端的加密算法
+    include /etc/nginx/conf.d/parts/transport.conf;
 
     # 安全头片段
-    include /etc/nginx/snippets/security.conf;
+    include /etc/nginx/conf.d/parts/security.conf;
 
     location / {
         # CORS 配置
@@ -33,7 +24,8 @@ server {
             return 204;
         }
 
-        proxy_pass http://mqtt_client:8044;
+        include /etc/nginx/conf.d/parts/proxy-cors.conf;
+        proxy_pass http://${MQTT_CLIENT_HOST}:${MQTT_CLIENT_PORT};
 
         # 代理头信息
         proxy_set_header Host $host;

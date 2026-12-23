@@ -9,7 +9,6 @@ import Foundation
 import MQTTNIO
 import MySQLNIO
 import NIO
-import NIOSSL
 import Logging
 
 class MQTTServerApp {
@@ -36,26 +35,17 @@ class MQTTServerApp {
             return self.databaseService.initializeDatabase()
         }.wait()
         
-        // 连接 MQTT Broker
-        try connectMQTT()
-        
-        // 保持程序运行
-        logger.info("服务器运行中... 按 Ctrl+C 退出")
-        
-        // 处理退出信号
-        signal(SIGINT) { _ in
-            print("\n正在关闭服务器...")
-            exit(0)
+        databaseService.health.record(true)
+        let client = try connectMQTT()
+        let health = databaseService.health
+        let server = try HealthServer.start(group: eventLoopGroup) {
+            client.isActive() && health.ready
         }
-        
-        RunLoop.main.run()
+        logger.info("订阅就绪，健康检查监听 8044")
+        try server.closeFuture.wait()
     }
-    
-    private func connectMQTT() throws {
-        // 配置 TLS（如果需要）
-//        let tlsConfiguration: TLSConfiguration?  = Configuration.mqttUseSSL ?
-//            TLSConfiguration.makeClientConfiguration() : nil
-        
+
+    private func connectMQTT() throws -> MQTTClient {
         // 创建 MQTT 客户端配置
         let clientConfiguration = MQTTClient.Configuration(
             keepAliveInterval:.seconds(Int64(Configuration.mqttKeepAlive)),
@@ -77,43 +67,26 @@ class MQTTServerApp {
             throw MQTTError.clientCreationFailed
         }
         
-        // 连接到 broker
-        let connectFuture = client.connect()
-        
-        connectFuture.whenSuccess { _ in
-            self.logger.info("已连接到 MQTT Broker: \(Configuration.mqttHost):\(Configuration.mqttPort)")
-            
-            // 订阅多个主题
-            var subscriptions = [MQTTSubscribeInfo(topicFilter: Configuration.mqttTopic, qos: .atLeastOnce)]
-            if Configuration.mqttTopics.count > 0 {
-                // 订阅多个主题
-                subscriptions = Configuration.mqttTopics.map { topic in
-                    MQTTSubscribeInfo(topicFilter: topic, qos: .atLeastOnce)
-                }
-            }
-            
-            let subscribeFuture = client.subscribe(to: subscriptions)
-            
-            subscribeFuture.whenSuccess { suback in
-                self.logger.info("已订阅主题: \(Configuration.mqttTopics.joined(separator: ", "))")
-                self.logger.debug("订阅响应: \(suback)")
-            }
-            
-            subscribeFuture.whenFailure { error in
-                self.logger.error("订阅失败: \(error)")
-            }
-        }
-        
-        connectFuture.whenFailure { error in
-            self.logger.error("连接 MQTT Broker 失败: \(error)")
-        }
-        
-        // 处理接收到的消息
         client.addPublishListener(named: "message-handler") { result in
             self.handleMQTTMessage(result: result)
         }
+        // MQTTNIO 不会自动恢复订阅。断线后让 Docker 重新执行完整启动流程。
+        client.addCloseListener(named: "restart") { _ in
+            self.logger.error("MQTT 连接断开，退出以重新订阅")
+            exit(1)
+        }
+        _ = try client.connect().wait()
+        let subscriptions = Configuration.mqttTopics.map {
+            MQTTSubscribeInfo(topicFilter: $0, qos: .atLeastOnce)
+        }
+        let ack = try client.subscribe(to: subscriptions).wait()
+        guard ack.returnCodes.count == subscriptions.count, !ack.returnCodes.contains(.failure) else {
+            throw MQTTError.subscriptionFailed("Broker 未接受全部订阅")
+        }
+        logger.info("已订阅主题: \(Configuration.mqttTopics.joined(separator: ", "))")
+        return client
     }
-    
+
     private func handleMQTTMessage(result: Result<MQTTPublishInfo, Error>) {
         switch result {
         case .success(let publishInfo):
@@ -127,7 +100,7 @@ class MQTTServerApp {
                 return
             }
             
-            logger.info("收到消息 - 主题: \(topic), 内容: \(messageString)")
+            logger.info("收到消息 - 主题: \(topic)")
             
             // 保存到数据库
             databaseService.saveMessage(topic: topic, payload: messageString)
@@ -145,12 +118,6 @@ class MQTTServerApp {
         }
     }
     
-    deinit {
-#warning("TODO: 资源释放待完善")
-//        try? mqttClient?.disconnect().wait()
-//        try? databaseService.close().wait()
-//        try? eventLoopGroup.syncShutdownGracefully()
-    }
 }
 
 enum MQTTError: Error {

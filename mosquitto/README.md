@@ -26,7 +26,7 @@
 
 ## 快速开始
 
-在项目根目录的 .env 设置 MOSQUITTO_USERNAME 和 MOSQUITTO_PASSWORD。默认用户 admin 的权限由 config/acl.conf 定义。修改用户名时请同时检查 ACL。
+主项目请参阅[部署手册](../Deployment%20Manual.md)。在根目录当前模式的环境文件设置 MOSQUITTO_USERNAME 和 MOSQUITTO_PASSWORD。默认用户 admin 的权限由 config/acl.conf 定义。修改用户名时请同时检查 ACL。
 
 ```sh
 docker compose up -d mosquitto
@@ -36,20 +36,22 @@ docker compose logs --tail 30 mosquitto
 启动时 start.sh 使用镜像内的 mosquitto_passwd 生成 config/passwd。缺失、空文件或同名空目录会自动初始化，非空目录会保留并报错。已有非空文件保留，修改 .env 不会重置账号或密码。要更新已有用户，请用交互方式输入新密码并同步修改客户端配置。
 
 ```sh
-docker compose exec mosquitto mosquitto_passwd /mosquitto/config/passwd admin
-docker compose kill -s HUP mosquitto
+./mosquitto/manage-users.sh create admin
+# 生产环境使用 DEPLOY_MODE=production ./mosquitto/manage-users.sh create admin
 ```
 
 本地无证书时只启用 1883 和 9010，需要在可信网络使用。提供全部证书后同时启用 8883 和 9011。生产覆盖文件强制要求 certs/ca.crt、certs/server.crt 和 certs/server.key。启动脚本不会创建或覆盖证书。
 
-若只使用子目录的独立 Compose，从项目根目录执行 `docker compose --env-file .env -f mosquitto/docker-compose.yml up -d`，不要和主项目同时启动同名容器。
+若只使用子目录的独立 Compose，从项目根目录执行 `docker compose --env-file .env -f mosquitto/docker-compose.yml up -d`，不要和主项目同时挂载相同的数据或占用相同的端口。
 
 ## 用户管理
+
+以下命令在 mosquitto 子目录执行，管理根目录 Compose 项目。独立 Broker 使用 DEPLOY_MODE=standalone，生产模式请加 DEPLOY_MODE=production，指定自定义环境文件请使用 DEPLOY_ENV_FILE 的绝对路径。账号变更后脚本自动用 HUP 重新加载。
 
 ### 创建用户
 
 ```bash
-./manage-users.sh create username password
+./manage-users.sh create username
 ```
 
 ### 删除用户
@@ -158,7 +160,7 @@ sudo chown -R 1883:1883 data log
 
 ```bash
 # 实时日志
-docker logs -f mosquitto
+../deploy.py local logs -f mosquitto
 
 # 日志文件
 tail -f log/mosquitto.log
@@ -202,7 +204,7 @@ docker-compose restart
 查看连接状态：
 
 ```bash
-docker exec mosquitto mosquitto_sub -t '$SYS/#' -u admin -P admin123 -v
+../deploy.py local compose exec mosquitto mosquitto_sub -t '$SYS/#' -u admin -P admin123 -v
 ```
 
 ## 许可证

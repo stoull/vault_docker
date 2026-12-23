@@ -2,11 +2,11 @@
 
 在项目根目录执行 `docker compose up -d`。只启动数据库并检查账号可用 `docker compose up -d db-init`。通过 `docker compose logs db-init` 和 `docker compose ps -a db-init` 检查结果，退出码 0 表示成功。单独重启 mariadb 不触发该任务。
 
-- 在根目录 .env 设置 DB_ROOT_PASSWORD、DB_USER、DB_PASSWORD、DB_DATABASE、DB_DATABASE_IMAGE、DB_DATABASE_HOME_CLIMATE。兼容旧版 MARIADB_ROOT_PASSWORD，同时存在时优先使用它。已有库须使用现有密码。DATABASE_URL 请参考 .env.example，放在 DB_* 之后；若密码包含 URL 保留字符，请对连接串中的密码进行 URL 编码。
+- 在根目录 .env 设置 DB_ROOT_PASSWORD、DB_USER、DB_PASSWORD、DB_DATABASE、DB_DATABASE_IMAGE、DB_DATABASE_HOME_CLIMATE。兼容旧版 MARIADB_ROOT_PASSWORD，同时存在时优先使用它。已有库须使用现有密码。容器内部固定通过 mariadb:3306 连接，DATABASE_URL 自动处理。使用 Hub 旧镜像时注意密码保留字符限制，详见[部署手册](../Deployment%20Manual.md)。
 - db-init 使用本地 socket 管理 MariaDB。缺少 DB_USER 对应的 '%' 账号时创建它，已有同名的其他 Host 账号保留。随后通过容器网络验证密码，创建缺少的库并为该账号授予三个库的全部库级权限，不授予全局权限。保留原有数据、密码与已有授权。账号或库名变更后旧账号、旧库和旧授权仍在。
 - 若登录失败，请核对实际密码和 Host，修正配置后重新执行 `docker compose up -d db-init`。授权与建库可能部分完成，可重复执行。请勿删除 mariadb/data。
-- 初始化只负责数据库和账号。业务表仍需执行各模块的迁移。升级已有部署前请先备份数据并确认 MariaDB 版本兼容，避免同时升级数据库主版本。
-- 完整部署还需要 nginx/.env、mqtt_client/.env 和 Nginx 证书。它们不随 Git 发布。MQTT 客户端使用 DB_USERNAME，通常连接 DB_DATABASE_HOME_CLIMATE 对应的数据库。
+- db-init 只负责数据库和账号。空库在完整服务启动后可用 ./deploy.py local init-tables 补齐业务表。已有表的结构变更仍需执行各模块的迁移。升级已有部署前请先备份数据并确认 MariaDB 版本兼容，避免同时升级数据库主版本。
+- 主 Compose 只使用所选模式的根目录环境文件。MQTT 客户端的 DB_USERNAME 和 DB_DATABASE 分别从 DB_USER 和 DB_DATABASE_HOME_CLIMATE 获取。
 
 ## 业务库备份和本地同步
 

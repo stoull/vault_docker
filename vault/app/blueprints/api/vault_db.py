@@ -1,6 +1,7 @@
 import os
 from functools import wraps
 
+from sqlalchemy.engine import URL
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, scoped_session
 from sqlalchemy.pool import QueuePool
@@ -82,12 +83,9 @@ def create_engine_from_env():
         'port': os.getenv('DB_PORT', '3306'),
         'database': os.getenv('DB_DATABASE', 'vault_db')
     }
-    # 构建连接字符串
-    connection_string = (
-        f"mysql+pymysql://{db_config['username']}:{db_config['password']}"
-        f"@{db_config['host']}:{db_config['port']}/{db_config['database']}"
-    )
-
+    # 原始密码可能含 @、% 等 URL 保留字符。
+    db_config['port'] = int(db_config['port'])
+    connection_string = URL.create("mysql+pymysql", **db_config)
     return DatabaseManager(connection_string)
 
 db_manager = create_engine_from_env()

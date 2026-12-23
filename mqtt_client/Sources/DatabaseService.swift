@@ -4,6 +4,7 @@ import NIO
 import Logging
 
 class DatabaseService {
+    let health = DatabaseHealth()
     private let logger = Logger(label: "com.mqttserver.database")
     private let eventLoopGroup: EventLoopGroup
     private var connection: MySQLConnection?
@@ -76,7 +77,11 @@ class DatabaseService {
             }
             
             // 执行轻量级查询检查连接状态
-            conn.simpleQuery("SELECT 1").whenFailure { error in
+            conn.simpleQuery("SELECT 1").whenComplete { result in
+                guard case .failure(let error) = result else {
+                    self.health.record(true)
+                    return
+                }
                 self.logger.warning("健康检查失败: \(error)，将尝试重连")
                 self.triggerReconnect()
             }
@@ -85,6 +90,7 @@ class DatabaseService {
     
     /// 触发重连机制
     private func triggerReconnect() {
+        health.record(false)
         let eventLoop = eventLoopGroup.next()
         eventLoop.execute {
             // 确保只有一个重连循环在运行

@@ -7,6 +7,12 @@ out=${2:-/etc/nginx/conf.d}
 export NGINX_VAULT_SWIFT_PORT="${NGINX_VAULT_SWIFT_PORT:-8050}"
 export MQTT_CLIENT_HOST="${MQTT_CLIENT_HOST:-mqtt_client}" MQTT_CLIENT_PORT="${MQTT_CLIENT_PORT:-8044}"
 
+case "$NGINX_HOST" in
+    *[!A-Za-z0-9.-]*) echo "Invalid NGINX_HOST" >&2; exit 1 ;;
+esac
+NGINX_HOST_REGEX=$(printf '%s' "$NGINX_HOST" | sed 's/\./\\./g')
+export NGINX_HOST_REGEX
+
 case "${NGINX_ENV:?}:${SSL_ENABLED:?}" in
     local:false)
         export SSL_LISTEN="" DEFAULT_NAMES="localhost 127.0.0.1"
@@ -47,7 +53,9 @@ mkdir -p "$out/parts"
 if [ "$NGINX_ENV" = local ]; then
     rm -f "$out/ssl.conf"
 fi
-cp "$envdir"/cors.conf "$envdir"/security.conf "$envdir"/proxy-cors.conf "$out/parts/"
+for part in cors security proxy-cors; do
+    envsubst '$NGINX_HOST $NGINX_HOST_REGEX' < "$envdir/$part.conf" > "$out/parts/$part.conf"
+done
 envsubst "$vars" < "$envdir/transport.conf.template" > "$out/parts/transport.conf"
 for template in "$src"/templates/*.conf.template "$envdir"/ssl.conf.template; do
     [ -f "$template" ] || continue

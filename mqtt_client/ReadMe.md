@@ -17,56 +17,15 @@
 - MariaDB 10.5+ 或 MySQL 8.0+
 - MQTT Broker (例如: Mosquitto, EMQX)
 
-## 安装步骤
+## Compose 部署
 
-### 1. 克隆项目
+在仓库根目录按 [部署手册](../Deployment%20Manual.md) 准备根目录环境文件，执行 `./deploy.py local up` 或 `./deploy.py production up`。主 Compose 不读取此目录的 .env。客户端使用家庭数据库和内置 Broker，等待数据库、日志卷及 Broker 就绪后启动。
 
-```bash
-git clone <your-repo-url>
-cd MQTTServerApp
-```
+本地镜像提供 `GET /health`，默认宿主机地址为 `http://127.0.0.1:8044/health`。订阅成功且数据库健康时返回 200。Hub 0.1 镜像使用单独的兼容探针，查看 `./deploy.py production ps`。
 
-### 2. 启动数据库和 MQTT Broker (使用 Docker)
+## 独立运行 Swift
 
-```bash
-docker-compose up -d
-```
-
-### 3. 配置应用
-
-编辑 `Sources/MQTTServerApp/main.swift` 中的 `Configuration` 结构体，设置你的连接信息。
-
-### 4. 构建项目
-
-```bash
-swift build
-```
-
-### 5. 运行应用
-
-```bash
-swift run
-```
-
-## 配置说明
-
-在 `main.swift` 中修改以下配置：
-
-```swift
-struct Configuration {
-    // MQTT 配置
-    static let mqttHost = "localhost"
-    static let mqttPort = 1883
-    static let mqttTopic = "sensor/data"
-    
-    // MariaDB 配置
-    static let dbHost = "localhost"
-    static let dbPort = 3306
-    static let dbUsername = "root"
-    static let dbPassword = "password"
-    static let dbDatabase = "mqtt_data"
-}
-```
+脱离 Compose 时，参照 `env.example` 设置常规进程环境变量。连接地址、账号、密码和主题由 `Sources/Configuration.swift` 读取。确保网络可达且账号已授权，再运行 `swift build` 和 `swift run`。
 
 ## 数据库结构
 

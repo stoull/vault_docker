@@ -1,5 +1,6 @@
 API_KEY = "your_api_key_here"
-# 可选 API_KEY2、API_KEY3
+API_KEY2 = "3b80....91fb"
+API_KEY3 = "b4a3....1bb2"
 
 # 只采集当前地点。标识使用小写字母、数字、下划线或短横线，改名只改 name。
 ACTIVE_LOCATION = "shenzhen_baoan"

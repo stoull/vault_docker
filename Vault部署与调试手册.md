@@ -1,0 +1,186 @@
+# Vault 部署与调试手册
+
+在项目根目录操作。需要 Docker Engine 或 Docker Desktop、Docker Compose 2.24.4 及以上版本、Python 3.9 及以上版本。部署脚本只使用 Python 标准库。先用 `docker version` 和 `docker compose version` 检查环境。
+
+| 模式 | 默认配置 | 应用镜像 | 对外访问 |
+| --- | --- | --- | --- |
+| `local` | `.env` | 构建 `vault/`、`mqtt_client/`、`nginx/` 中的 Dockerfile | 默认全部绑定 127.0.0.1，Nginx 提供 HTTP |
+| `production` | `.env.production.local` | 从 Docker Hub 拉取，禁止本地构建 | Nginx 提供 HTTP 与 HTTPS，MQTT 开启 TLS |
+
+**已有部署先看[升级与切换](#升级与切换)**。两种模式默认沿用当前目录的 Compose 项目名和宿主机数据目录。切换环境文件不会隔离数据库。
+
+## 本地启动
+
+```sh
+./deploy.py local init           # 仅新环境执行，已有 .env 请跳过
+./deploy.py local check
+./deploy.py local up
+./deploy.py local init-tables    # 仅新库按需执行，已有业务库先看下文
+./deploy.py local ps
+```
+
+`init` 按 [.env.example](.env.example) 创建权限为 600 的文件，分别生成应用密钥、数据库管理员密码、应用密码和 MQTT 密码。已有文件不会被覆盖。缺少配置时，`up` 会提示并退出。也可手动复制模板并填写空值。
+
+`check` 在本机解析最终的 Compose 配置，检查路径、端口冲突、证书和必要文件。`up` 会先运行相同的检查，再构建并等待服务就绪。首次构建需访问 Docker Hub、PyPI 和 GitHub。Swift 首次编译耗时较长。修改代码后再次执行 `./deploy.py local up`，构建结果使用项目独立的本地标签。
+
+```sh
+curl -fsS http://127.0.0.1/health
+curl -fsS http://127.0.0.1/api/health
+curl -fsS http://127.0.0.1:9000/image/health
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8050/health
+```
+
+最后一条应显示 200。改过宿主机端口时替换对应端口。Smart Clock 首页还需要自行放置 `nginx/www/dist/smart_clock/index.html` 及前端资源。缺少时会提示，8010 首页显示 404。
+
+## 本地调试
+
+首次启动或依赖服务已停止时，先按[本地启动](#本地启动)配置环境，再执行 `./deploy.py local up`。如果本地环境已经在运行，修改代码后只需重建对应服务。
+
+在项目根目录使用默认 `.env` 时，`docker compose` 会自动合并 [docker-compose.override.yml](docker-compose.override.yml)。三个应用镜像使用项目独立的 `:local` 标签，无需修改 Compose 文件或推送到 Docker Hub。MariaDB 和 Mosquitto 继续使用官方镜像。[生产部署](#生产部署)使用 `./deploy.py production up` 拉取已发布的镜像。
+
+### 只重建修改过的服务
+
+按修改的文件选择一条命令。以下命令从本地源码构建镜像（`--build`），在后台运行服务（`-d`），并跳过依赖服务的启动（`--no-deps`）。
+
+| 修改内容 | 构建文件 | 构建并运行 |
+| --- | --- | --- |
+| Vault 的 Python 代码 | [vault/Dockerfile](vault/Dockerfile) | `docker compose up -d --build --no-deps app` |
+| MQTT 客户端的 Swift 代码 | [mqtt_client/Dockerfile](mqtt_client/Dockerfile) | `docker compose up -d --build --no-deps mqtt_client` |
+| Nginx 主配置、入口脚本或 Dockerfile | [nginx/Dockerfile](nginx/Dockerfile) | `docker compose up -d --build --no-deps nginx` |
+
+**Python 和 Swift 源码修改后需要重新构建镜像。** 单独执行 `docker compose restart app` 只会重启原容器，无法加载新源码。若只改了挂载的 `nginx/templates/` 或 `nginx/environments/`，执行 `docker compose restart nginx` 即可重新渲染配置。
+
+### 先构建，再运行本地镜像
+
+以 `app` 为例。第一条命令只构建镜像，当前容器继续运行。构建成功后执行第二条命令，直接使用本地镜像，跳过构建和拉取。
+
+```sh
+docker compose build app
+docker compose up -d --no-build --pull never --no-deps app
+```
+
+如果怀疑构建缓存影响结果，将第一条命令换成 `docker compose build --no-cache app`。调试其他服务时，把两条命令中的 `app` 都换成 `mqtt_client` 或 `nginx`。
+
+### 确认运行的镜像和服务状态
+
+```sh
+docker compose images       # 确认目标服务使用 local 标签
+docker compose ps -a        # 查看健康状态和初始化任务的退出码
+```
+
+按需选择一条命令跟踪日志。按 Ctrl+C 退出日志查看，后台服务继续运行。
+
+```sh
+docker compose logs -f app
+docker compose logs -f mqtt_client
+docker compose logs -f nginx
+```
+
+## 生产部署
+
+1. 将项目文件放到服务器，包括 `deploy/`、`mariadb/`、`mosquitto/` 和 `nginx/` 下的脚本、模板及站点资源。不要复制开发数据库、真实密码或私钥到镜像。
+2. 新实例执行 `./deploy.py production init`。编辑生成的 `.env.production.local`，设置 `NGINX_HOST` 为证书覆盖的域名，不带协议、路径或端口。已有实例沿用现有密码和数据路径。
+3. 准备下列文件。证书目录以只读方式挂载。保留私钥的最小读取权限，部署用户需要能读取证书与私钥。CA 签发私钥不要放入服务挂载目录。
+
+| 服务 | 默认位置 | 用途 |
+| --- | --- | --- |
+| Nginx | `nginx/certs/server.pem`、`nginx/certs/server.key` | 站点证书链和匹配的 PEM 私钥 |
+| Mosquitto | `mosquitto/certs/ca.crt`、`server.crt`、`server.key`，三个文件同目录 | MQTT 的 CA 证书、服务端证书和匹配的私钥 |
+
+```sh
+./deploy.py production check
+./deploy.py production up
+./deploy.py production init-tables    # 仅新库按需执行
+./deploy.py production ps
+./deploy.py production compose exec nginx nginx -t
+```
+
+生产启动先执行 `pull`，全部成功后运行 `up --no-build --pull never --wait`。需要授权时先在服务器执行 `docker login`。拉取失败时先核对镜像名、标签和平台。可用 `./deploy.py production compose config --images` 检查最终镜像列表。生产预检拒绝缺失、空文件、无法加载或不匹配的证书私钥。仍须用实际域名验证证书链、有效期和 DNS。续期后执行 `./deploy.py production compose restart mosquitto nginx`，再检查服务状态。
+
+| 服务 | 默认 Docker Hub 镜像 | 兼容性 |
+| --- | --- | --- |
+| Vault | `stoull/vault-app:0.3` | 使用生产配置，关闭 Flask 调试。旧镜像直接拼接数据库 URL，密码含 @ 或百分号编码时需使用支持该密码的新版镜像 |
+| MQTT 客户端 | `stoull/mqtt_client:0.1` | 该版本包含 MQTTServerApp。Hub 上的 0.3 使用另一个入口，不能按本地同名镜像替换 |
+| Nginx | `nginx:1.28-alpine` | 使用项目中的配置、入口脚本和模板，替换镜像需要包含 curl、envsubst 及官方入口 |
+| MariaDB 与两个初始化任务 | `mariadb:13.1.2` | 与本次检查的已有数据版本一致。升级其他服务器时先设置与原实例兼容的版本 |
+| Mosquitto | `eclipse-mosquitto:2.0.22-openssl` | 需要 mosquitto_sub、mosquitto_passwd 和 TLS 支持 |
+
+镜像可在根目录环境文件中改为已发布的标签或 `仓库@sha256:摘要`。本地构建不会推送镜像。生产所用的应用程序取决于所选镜像，仓库内新改动需要另行发布才会进入生产镜像。不要用旧的 `build-multiarch.sh` 验证本地构建，它含推送操作。
+
+## 升级与切换
+
+- **先备份**数据库、共享文件、Mosquitto 的 `config/passwd`、数据及证书。查看 [MariaDB 备份说明](mariadb/README.md)。默认备份脚本使用固定的三个库名，更名时需同步核对。核实原实例的 MariaDB 版本，避免在切换 Compose 时意外更换数据库版本。
+- 只维护当前模式选定的一份根目录环境文件。原 `.env` 仍能用于本地。要在原服务器使用生产模式，可用 `cp -n .env .env.production.local`，再按模板补齐域名和配置。原 `.env.development`、`.env.production`、`nginx/.env`、`mqtt_client/.env` 和 `vault/.env*` 不参与主 Compose 部署。
+- MQTT 原 `DB_USERNAME`、`DB_PASSWORD`、`DB_DATABASE` 取自根目录 `DB_USER`、`DB_PASSWORD`、`DB_DATABASE_HOME_CLIMATE`。迁移自定义的 `MQTT_CLIENT_ID`、`MQTT_TOPICS`、`MQTT_KEEP_ALIVE`。多个主题用逗号分隔，清空 `MQTT_TOPICS` 后使用 `MQTT_TOPIC`。单独的订阅账号可设置 `MQTT_USERNAME` 与 `MQTT_PASSWORD`，需事先创建并授权。
+- 从旧 Nginx 配置迁移 `NGINX_HOST`、端口及证书位置。证书目录和文件名分别使用 `NGINX_CERTS_PATH`、`SSL_CERT_FILE`、`SSL_KEY_FILE`。模式自动选择 `APP_ENV`、`CONFIG_CLASS`、`NGINX_ENV`、`SSL_ENABLED` 和 Broker 证书要求。旧 `DATABASE_URL` 不必复制，Compose 按数据库配置生成。旧 `MARIADB_ROOT_PASSWORD` 优先于 `DB_ROOT_PASSWORD`，保留一种即可。
+- 同一台机器复用数据时，先用原模式 `down`，核对目标环境的凭据和路径后再 `up`。保留原项目名，避免两个数据库实例打开同一目录。需要同时运行两套实例时，建议使用两个项目副本，分别配置 `COMPOSE_PROJECT_NAME`、全部发布端口及独立的数据库、共享目录和 Mosquitto 配置、数据与日志路径。自定义 Broker 配置目录需包含 `mosquitto.conf` 和 `acl.conf`。
+- 其他配置文件用 `./deploy.py --env-file /path/to/vault.env production check`，后续所有命令保持相同参数。宿主机已导出的同名环境变量优先，排查配置不生效时先检查 shell。带美元符号或井号的密码建议用单引号包裹。不要将完整的 `docker compose config` 输出贴到工单，它可能包含凭据。
+- 取消了全局固定容器名。原先使用 `docker exec mariadb ...` 的脚本请换成 `./deploy.py production compose exec mariadb ...`。旧客户端匿名日志卷不会自动迁入新卷，如需留存请在升级前导出日志。
+
+### 宿主机端口
+
+| 端口变量与默认值 | 功能 | 生产默认绑定 |
+| --- | --- | --- |
+| `NGINX_PORT=80`、`NGINX_HTTPS_PORT=443` | 首页及 API，443 仅生产 | 全部 IPv4 接口 |
+| `NGINX_VAULT_PORT=8000`、`NGINX_VAULT_SMART_CLOCK_PORT=8010` | Vault 和 Smart Clock | 全部 IPv4 接口，HTTPS |
+| `NGINX_VAULT_SWIFT_PORT=8050`、`NGINX_VAULT_IMAGE_PORT=9000` | Swift 备用代理和图片站点 | 全部 IPv4 接口，HTTPS |
+| `MQTTS_PORT=8883`、`MQTTS_WS_PORT=9011` | MQTT TLS 和 WSS | 全部 IPv4 接口 |
+| `MQTT_PORT=1883`、`MQTT_WS_PORT=9010` | 明文 MQTT 和 WebSocket | 127.0.0.1 |
+| `DB_PORT=3306`、`APP_PORT=9090`、`MQTT_CLIENT_PORT=8044` | 直连数据库、Vault、Swift | 127.0.0.1 |
+
+本地默认均为 127.0.0.1。**原先通过局域网直连 1883、9010、3306 或 9090 的设备需要核对绑定地址**。可将相应的 `MQTT_BIND_IP`、`DB_BIND_IP`、`APP_BIND_IP` 改为指定网卡地址，并限制防火墙来源。生产设备优先使用 TLS。调整 `NGINX_BIND_IP`、`MQTTS_BIND_IP` 可限制生产入口。修改宿主机端口不影响容器内 `mariadb:3306`、`mosquitto:1883`、`app:9090` 和 `mqtt_client:8044`。内置 MQTT 订阅走 Docker 网络明文连接。本地无证书时 8883、9011 虽有端口映射，Broker 不监听。只提供部分证书会阻止启动。
+
+## 初始化、权限与健康检查
+
+`./deploy.py local ps` 或 `./deploy.py production ps` 会列出包括一次性任务在内的全部状态。正常结果为五个 `healthy` 和两个 `Exited (0)`。
+
+| 服务 | 就绪条件 | 失败时先查 |
+| --- | --- | --- |
+| mariadb | TCP 和 InnoDB 均就绪 | `MARIADB_DATA_PATH` 的权限、空间和版本。配置和初始 SQL 只读挂载 |
+| db-init | MariaDB 健康后，通过共享 socket 检查应用账号、授权和三个数据库，成功退出 | 已有密码、账号 Host 和库名。不会重置已有密码 |
+| storage-init | 建立图片目录和 MQTT 日志卷，验证写权限后退出 | UID 1000 能否进入及写入 `SHARED_DATA_PATH/image`，UID 1100 能否写日志卷 |
+| mosquitto | 使用配置账号通过 MQTT 认证并收到订阅应答 | `passwd`、ACL、证书和 UID 1883 对数据与日志的权限 |
+| app | 两个初始化任务成功，四个 HTTP 健康路由、三个库和图片目录可用 | Flask 蓝图、数据库授权及挂载权限 |
+| mqtt_client | 初始化完成，Broker 健康，订阅与数据库连接可用 | 订阅权限、账号、重复客户端 ID 和 `/app/logs/server.log` |
+| nginx | app 与 mqtt_client 健康后启动，渲染配置、执行 `nginx -t`，探测首页健康路由和 API 代理 | 入口脚本可执行性、证书、模板和上游服务 |
+
+首次空库运行 `init-tables` 会调用当前镜像中的 SQLAlchemy 模型，补齐 Vault、图片、家庭、设备及天气表。图片类型表为空时生成默认分类。三个 MQTT 表由 Swift 建立。已有业务表不会自动修改列或索引，升级旧库时仍应运行相应迁移。恢复备份的实例先恢复数据再核对结构。宿主机天气定时任务须单独准备 [weather_config.py](vault/app/blueprints/smart_clock/WEATHER.md) 和采集环境。该配置不进入构建上下文。
+
+Vault 写入 `SHARED_DATA_PATH/image`，Nginx 只读共享目录，旧的静态图片路径 `uploads/image` 保留。初始化只设置新目录和专用日志卷的权限。已有图片目录不可写时，按日志核对宿主机实际目录、容器 UID 映射、ACL、SELinux 或 Docker Desktop 文件共享设置。仅授权必要路径，避免全目录递归改权限。MariaDB 数据默认在 `mariadb/data`，Mosquitto 持久化数据和文件日志在 `mosquitto/data`、`mosquitto/log`。Nginx 和 Swift 日志使用命名卷。Docker 标准输出按每个容器 10 MB × 3 个文件轮转，Broker 文件日志仍需宿主机轮转。
+
+默认 Hub MQTT 0.1 不提供 HTTP 8044。兼容脚本检查本次启动的订阅日志及两条已建立的 TCP 连接，持续异常约 30 秒后退出，由 Docker 重启。生产 8050 的 `/health-nginx` 只检查代理，转发给旧客户端的 HTTP 请求可能返回 502。本地新镜像在收到全部订阅确认后提供 `/health`，根据 MQTT 连接与数据库定期查询结果响应，断线后退出重订阅。希望生产也使用该接口时，需将新版客户端发布到新的 Hub 标签并更新 `MQTT_CLIENT_IMAGE`。
+
+## 排查与日常维护
+
+以下命令中的 `local` 可换成 `production`。
+
+```sh
+./deploy.py local logs -f app nginx
+./deploy.py local logs db-init storage-init mosquitto
+./deploy.py local compose exec mqtt_client tail -n 40 /app/logs/server.log
+./deploy.py local compose exec nginx nginx -t
+./deploy.py local compose exec mariadb mariadb -u root -p
+docker inspect --format '{{json .State.Health}}' "$(./deploy.py local compose ps -q app)"
+./deploy.py local down
+```
+
+- 预检通过后仍提示端口占用，检查宿主机其他项目并修改端口。预检只能发现当前配置内的端口冲突。
+- 更新密码文件用 `./mosquitto/manage-users.sh create admin` 交互输入。生产模式在前面加 `DEPLOY_MODE=production`。随后同步根目录密码并重新执行 `up`。调整 ACL 后执行 `./mosquitto/manage-users.sh reload`。实际业务主题授权仍需用测试消息确认。
+- 修改环境变量后重新 `up`。只改了模板或挂载脚本时可用 `./deploy.py local compose up -d --force-recreate --no-deps nginx` 重新渲染。单纯的 `restart` 不更新容器环境变量。容器进程仍存活时，Docker 的 unhealthy 状态本身不会触发自动重启。
+- `down` 保留宿主机数据与命名卷。不要用 `down -v` 或删除数据目录来处理认证故障。启动超时或初始化失败时查看对应任务日志，修复后再次执行 `up`。
+
+### 不使用包装脚本
+
+原生 Compose 仍会校验必填变量和容器依赖。宿主机文件预检、密钥生成和业务表初始化由部署脚本提供。
+
+```sh
+# 本地自动合并 docker-compose.override.yml
+docker compose config -q
+docker compose up -d --build --wait --wait-timeout 240
+
+# 生产显式列出两个文件，避免加载本地构建
+docker compose --env-file .env.production.local -f docker-compose.yml -f docker-compose.production.yml pull
+docker compose --env-file .env.production.local -f docker-compose.yml -f docker-compose.production.yml up -d --no-build --pull never --wait --wait-timeout 240
+```
+
+本机可执行 `python3 deploy/test_compose.py -v` 检查配置和失败路径。安装 envsubst 后可执行 `python3 nginx/check-config.py` 检查两套站点模板。更多细节见 Docker 的 [配置合并说明](https://docs.docker.com/compose/how-tos/multiple-compose-files/merge/) 和 [依赖启动条件](https://docs.docker.com/compose/how-tos/startup-order/)。

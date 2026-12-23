@@ -28,7 +28,8 @@ def directives(path, out):
         if line.startswith("include /etc/nginx/conf.d/parts/"):
             values.extend(directives(out / "parts" / Path(line[:-1]).name, out))
         elif line == "include /etc/nginx/snippets/security.conf;":
-            values.extend(directives(root / "environments/production/security.conf", out))
+            values.extend(line.replace("${NGINX_HOST}", "ahut.site") for line in
+                          directives(root / "environments/production/security.conf", out))
         else:
             values.append(line)
     return values
@@ -63,6 +64,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert (root / "snippets" / f"smart-clock-404.{suffix}").stat().st_size
         else:
             assert actual == original, name
+    result = render("production", prod, NGINX_HOST="test.example.org", **files)
+    assert result.returncode == 0, result.stderr
+    assert r"test\.example\.org" in (prod / "parts/cors.conf").read_text()
+    assert "test.example.org:*" in (prod / "parts/security.conf").read_text()
+    assert render("production", prod, NGINX_HOST="invalid host", **files).returncode != 0
     result = render("local", local)
     assert result.returncode == 0, result.stderr
     assert {p.name for p in local.glob("*.conf")} == expected - {"ssl.conf"}

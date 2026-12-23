@@ -1,5 +1,6 @@
 from loguru import logger
 import os
+from urllib.parse import quote
 
 def env_bool(name: str, default: bool = False):
     val = os.getenv(name)
@@ -27,15 +28,11 @@ class BaseConfig:
     DB_DATABASE = os.getenv("DB_DATABASE", "vault_db")
 
     DATABASE_URL = (
-        f"mysql+pymysql://{DB_USER}:{DB_PASSWORD}"
+        f"mysql+pymysql://{DB_USER}:{quote(DB_PASSWORD, safe='')}"
         f"@{DB_HOST}:{DB_PORT}/{DB_DATABASE}"
     )
 
-    SQLALCHEMY_DATABASE_URI = os.environ.get('DATABASE_URL') or \
-                              (
-                                f"mysql+pymysql://{DB_USER}:{DB_PASSWORD}"
-                                f"@{DB_HOST}:{DB_PORT}/{DB_DATABASE}"
-                            )
+    SQLALCHEMY_DATABASE_URI = os.environ.get("DATABASE_URL") or DATABASE_URL
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
     # 目录相关
@@ -57,7 +54,7 @@ class DevelopmentConfig(BaseConfig):
     DEBUG = True
     ENV = "development"
     # 开发专用默认（如使用本地 sqlite）
-    DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///dev.db")
+    DATABASE_URL = os.getenv("DATABASE_URL", BaseConfig.DATABASE_URL if os.getenv("DB_HOST") else "sqlite:///dev.db")
 
 class TestingConfig(BaseConfig):
     TESTING = True
@@ -71,7 +68,7 @@ class ProductionConfig(BaseConfig):
     DEBUG = False
     ENV = "production"
     # 强制要求某些变量存在
-    if not os.getenv("DATABASE_URL"):
+    if not os.getenv("DATABASE_URL") and not all(os.getenv(k) for k in ("DB_HOST", "DB_USER", "DB_PASSWORD", "DB_DATABASE")):
         raise RuntimeError("DATABASE_URL is required in production")
     if os.getenv("SECRET_KEY") in (None, "dev-insecure-key"):
         raise RuntimeError("SECRET_KEY must be set securely in production")

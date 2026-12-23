@@ -1,29 +1,34 @@
-本地 HTTP 和生产 HTTPS 使用不同的 Compose 配置。部署前请查看 [Nginx 部署说明](nginx/ReadMe.md)。
+# Vault Docker
 
-* `docker compose up`
-* `docker compose up -d`
-* `docker compose down`
-* `mariadb -h 127.0.0.1 -P 3306 -u root -p`
-* `docker exec -it mariadb-server bash`
+完整流程见 [Deployment Manual.md](Deployment%20Manual.md)。Compose 配置集中在项目根目录，参考 [.env.example](.env.example)。已有实例先核对凭据、数据库版本和端口绑定。
 
+## 本地调试
 
-更改代码后，这些命令只在本地构建镜像，不会上传 Docker Hub。
-cd ~/Documents/docker_projects/vault_docker
-docker build -t stoull/vault-app:0.3 ./vault
-docker build -t stoull/mqtt_client:0.3 ./mqtt_client
-docker compose build nginx
+```sh
+./deploy.py local init     # 已有 .env 时跳过
+./deploy.py local up
+./deploy.py local ps
+```
 
-./build-multiarch.sh 这个会构建并上传  Docker Hub。
+本地构建三个项目镜像，不推送。新库可在启动成功后运行 `./deploy.py local init-tables`。
 
+## 生产部署
 
-待做
+```sh
+./deploy.py production init   # 仅新实例执行
+# 填写 .env.production.local 的域名和凭据，准备 Nginx 和 MQTT 证书
+./deploy.py production check
+./deploy.py production up
+./deploy.py production ps
+```
 
-- 1. 是否添加 Content-Security-Policy (CSP) 取决于你的具体需求和风险承受能力。
-  * nginx中的security.conf配置
-- 2. UID 和 GID 是 Linux/Unix 系统中用户和组身份的核心标识符。
-    * docker与系统UID/GID的关系
-- 3. 配置 跨域资源共享（Cross-origin resource sharing)
-- 4. Strict-Transport-Security header
+生产拉取 Docker Hub 镜像。切换模式时不要让两套数据库容器共用同一个数据目录。详见 [Nginx 模板维护](nginx/ReadMe.md)、[数据库初始化与备份](mariadb/README.md) 和 [MQTT 账号](mosquitto/README.md)。
+
+---
+
+## 历史笔记
+
+以下为单独运行 MariaDB 的背景资料，完整项目请以上面的 Compose 部署流程为准。
 
 在使用Docker部署MariaDB时，通过挂载这三个文件夹是业界最佳实践，可以实现数据持久化、配置自定义和初始化自动化。下面详细解释这三个文件夹的作用：
 

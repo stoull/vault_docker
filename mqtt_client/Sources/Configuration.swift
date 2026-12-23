@@ -12,7 +12,7 @@ enum Configuration {
     static let mqttHost = ProcessInfo.processInfo.environment["MQTT_HOST"] ??  "mosquitto"
     static let mqttPort = Int(ProcessInfo.processInfo.environment["MQTT_PORT"] ?? "1883") ?? 1883
     static let mqttUsername = ProcessInfo.processInfo.environment["MQTT_USERNAME"] ?? "admin"
-    static let mqttPassword = ProcessInfo.processInfo.environment["MQTT_PASSWORD"] ??  "hut123456"
+    static let mqttPassword = ProcessInfo.processInfo.environment["MQTT_PASSWORD"] ?? ""
     static let mqttClientId = ProcessInfo.processInfo.environment["MQTT_CLIENT_ID"] ?? "swift-mqtt-client-\(UUID().uuidString)"
     static let mqttTopic = ProcessInfo.processInfo.environment["MQTT_TOPIC"] ?? "test/data"
     // 支持多个主题，用逗号分隔，例如: "test/data,sensor/temperature,device/status"
@@ -27,7 +27,7 @@ enum Configuration {
     static let dbHost = ProcessInfo.processInfo.environment["DB_HOST"] ?? "mariadb"
     static let dbPort = Int(ProcessInfo.processInfo.environment["DB_PORT"] ?? "3306") ?? 3306
     static let dbUsername = ProcessInfo.processInfo.environment["DB_USERNAME"] ?? "hut"
-    static let dbPassword = ProcessInfo.processInfo.environment["DB_PASSWORD"] ??  "hut123456"
+    static let dbPassword = ProcessInfo.processInfo.environment["DB_PASSWORD"] ?? ""
     static let dbDatabase = ProcessInfo.processInfo.environment["DB_DATABASE"] ?? "home_db"
     
     // 打印配置（用于调试，注意不要打印敏感信息）

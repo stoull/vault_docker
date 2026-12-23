@@ -31,7 +31,7 @@ final class SafeLogConfiguration {
                     maxFileSize: 50 * 1024 * 1024,
                     maxBackupCount: 10
                 )
-                if isTestMode {
+                if isTestMode || ProcessInfo.processInfo.environment["LOG_STDOUT"] == "true" {
                     return MultiplexLogHandler([fileHandler, StreamLogHandler.standardOutput(label: label)])
                 }
                 return fileHandler

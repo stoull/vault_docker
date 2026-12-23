@@ -25,12 +25,11 @@ let package = Package(
                 .product(name: "MQTTNIO", package: "mqtt-nio"),
                 .product(name: "MySQLNIO", package: "mysql-nio"),
                 .product(name: "NIO", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
                 .product(name: "Logging", package: "swift-log"),
                 // .product(name: "SwiftyJSON", package: "SwiftyJSON"),
             ],
-            resources: [
-                .process("config.json")
-            ]
+            exclude: ["config.json"]
         ),
     ]
 )

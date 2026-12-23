@@ -1,15 +1,4 @@
-# FROM nginx:1.27-alpine
-
-FROM nginx:1.28.0-alpine-slim
-
-LABEL maintainer="Hut <strongwindcarrywater@gmail.com>" \
-      author="Hut" \
-      version="1.0" \
-      description="My custom image based on nginx"
-
-# 安装 openssl curl 等工具
-RUN apk add --no-cache openssl curl && \
-    (command -v envsubst >/dev/null || apk add --no-cache gettext-envsubst)
+FROM nginx:1.28-alpine
 
 # 创建必要的目录
 RUN mkdir -p /usr/share/nginx/www \

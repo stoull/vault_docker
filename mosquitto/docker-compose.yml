@@ -1,13 +1,13 @@
 services:
   mosquitto:
-    image: eclipse-mosquitto:2.0.22-openssl
+    image: ${MOSQUITTO_IMAGE:-eclipse-mosquitto:2.0.22-openssl}
     pull_policy: if_not_present
     container_name: mosquitto
     restart: unless-stopped
-    command: ["/bin/sh", "/usr/local/bin/start-mosquitto.sh"]
+    entrypoint: ["/bin/sh", "/usr/local/bin/start-mosquitto.sh"]
     environment:
       MOSQUITTO_USERNAME: ${MOSQUITTO_USERNAME:-admin}
-      MOSQUITTO_PASSWORD: ${MOSQUITTO_PASSWORD:-}
+      MOSQUITTO_PASSWORD: ${MOSQUITTO_PASSWORD:?请在根目录环境文件配置 MOSQUITTO_PASSWORD}
       MOSQUITTO_REQUIRE_TLS: "false"
     ports:
       - "1883:1883"   # MQTT
@@ -18,7 +18,14 @@ services:
       - ./config:/mosquitto/config
       - ./data:/mosquitto/data
       - ./log:/mosquitto/log
-      - ./certs:/mosquitto/certs
+      - ./certs:/run/broker-certs:ro
+    tmpfs:
+      - /mosquitto/certs
+    healthcheck:
+      test: ["CMD-SHELL", 'mosquitto_sub -h 127.0.0.1 -u "$${MOSQUITTO_USERNAME}" -P "$${MOSQUITTO_PASSWORD}" -t "devices/$${MOSQUITTO_USERNAME}/health" -E -W 3']
+      interval: 15s
+      timeout: 5s
+      retries: 4
     networks:
       - mosquitto_network
 

@@ -1,17 +1,34 @@
-# Docker Compose 2.24.4+，覆盖本地回环端口，避免保留重复映射。
+# 显式使用 -f docker-compose.yml -f docker-compose.production.yml，不加载本地构建。
 services:
+  app:
+    environment:
+      APP_ENV: production
+      CONFIG_CLASS: config.ProductionConfig
   mosquitto:
     environment:
       MOSQUITTO_REQUIRE_TLS: "true"
+    ports: !override
+      - "${MQTT_BIND_IP:-127.0.0.1}:${MQTT_PORT:-1883}:1883"
+      - "${MQTT_BIND_IP:-127.0.0.1}:${MQTT_WS_PORT:-${MQTT_WebSocket_PORT:-9010}}:9010"
+      - "${MQTTS_BIND_IP:-0.0.0.0}:${MQTTS_PORT:-8883}:8883"
+      - "${MQTTS_BIND_IP:-0.0.0.0}:${MQTTS_WS_PORT:-${MQTTS_WebSocket_PORT:-9011}}:9011"
   nginx:
     environment:
       NGINX_ENV: production
+      NGINX_HOST: ${NGINX_HOST:?请配置生产域名 NGINX_HOST}
+      SSL_ENABLED: "true"
+      SSL_CERT_PATH: /etc/nginx/certs/${SSL_CERT_FILE:-server.pem}
+      SSL_KEY_PATH: /etc/nginx/certs/${SSL_KEY_FILE:-server.key}
     ports: !override
-      - "80:80"
-      - "443:443"
-      - "8000:8000"
-      - "8010:8010"
-      - "8050:8050"
-      - "9000:9000"
+      - "${NGINX_BIND_IP:-0.0.0.0}:${NGINX_PORT:-80}:80"
+      - "${NGINX_BIND_IP:-0.0.0.0}:${NGINX_HTTPS_PORT:-443}:443"
+      - "${NGINX_BIND_IP:-0.0.0.0}:${NGINX_VAULT_PORT:-8000}:8000"
+      - "${NGINX_BIND_IP:-0.0.0.0}:${NGINX_VAULT_SMART_CLOCK_PORT:-8010}:8010"
+      - "${NGINX_BIND_IP:-0.0.0.0}:${NGINX_VAULT_SWIFT_PORT:-8050}:8050"
+      - "${NGINX_BIND_IP:-0.0.0.0}:${NGINX_VAULT_IMAGE_PORT:-9000}:9000"
     volumes:
-      - ./nginx/certs:/etc/nginx/certs:ro
+      - ${NGINX_CERTS_PATH:-./nginx/certs}:/etc/nginx/certs:ro
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/render.sh:/opt/vault-nginx/render.sh:ro
+      - ./nginx/docker-entrypoint.d/15-select-environment.sh:/docker-entrypoint.d/15-select-environment.sh:ro
+      - ./nginx/docker-entrypoint.d/99-validate-config.sh:/docker-entrypoint.d/99-validate-config.sh:ro

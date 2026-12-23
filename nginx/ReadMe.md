@@ -1,37 +1,31 @@
 # Nginx 本地与生产部署
 
-以下命令在项目根目录运行。先准备项目根目录的 `.env` 和 `mqtt_client/.env`。本地和生产分别保留自己的 `nginx/.env`，不要将证书、密钥或真实环境文件提交到 Git。
+在仓库根目录按 [部署手册](../Deployment%20Manual.md) 操作。主 Compose 只读取当前模式的一份根目录环境文件。此目录的 `.env.local.example` 和 `.env.production.example` 供离线渲染测试使用。
 
 ## 本地 HTTP
 
-首次在新机器上复制配置。已有文件请确认 `SSL_ENABLED=false` 和 `NGINX_HOST=localhost`。
-
 ```sh
-cp -n nginx/.env.local.example nginx/.env
-docker compose config -q
-docker compose up -d --build
-docker compose exec nginx nginx -t
+./deploy.py local check
+./deploy.py local up
+./deploy.py local compose exec nginx nginx -t
 curl -f http://127.0.0.1/health
 ```
 
-Nginx 只在 127.0.0.1 发布 80（主页）、8000（Vault）、8010（Smart Clock）、8050（Swift）和 9000（图片），不需要证书。其他服务原有端口映射保持不变。Smart Clock 页面需要把前端产物放在 `nginx/www/dist/smart_clock/`，包含 index.html。健康检查通过不代表静态文件齐全。
+本地默认回环发布 80、8000、8010、8050、9000。Smart Clock 的前端资源放在 `nginx/www/dist/smart_clock/`，应包含 index.html 或 index.htm。
 
 ## 生产 HTTPS
 
-生产覆盖文件用到 `!override`，请使用 Docker Compose 2.24.4 或更新版本。已有配置请核对 `NGINX_HOST=ahut.site`、`SSL_ENABLED=true`、端口和证书路径。保留原证书 `nginx/certs/server.pem` 与 `nginx/certs/server.key`。生产环境缺少证书时停止启动，不会签发替代证书。
+在 `.env.production.local` 填写 `NGINX_HOST`。证书默认放在 `nginx/certs/server.pem` 和 `nginx/certs/server.key`。生产模式使用官方镜像并只读挂载仓库内的配置与渲染脚本。80 保留 HTTP，443、8000、8010、8050、9000 提供 HTTPS。
 
 ```sh
-cp -n nginx/.env.production.example nginx/.env
-docker compose -f docker-compose.yml -f docker-compose.production.yml config -q
-docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --build
-docker compose -f docker-compose.yml -f docker-compose.production.yml exec nginx nginx -t
+./deploy.py production check
+./deploy.py production up
+./deploy.py production compose exec nginx nginx -t
 ```
-
-服务器每次部署都要使用两个 Compose 文件。80 保留 HTTP，443、8000、8010、8050、9000 使用 HTTPS。若在同一机器切换模式，先备份现有 nginx/.env，再把它改成目标环境的配置。Compose 决定 NGINX_ENV，和 SSL_ENABLED 不匹配时启动会报错。
 
 ## 配置维护与检查
 
-- 编辑 `templates/` 维护共用站点，`environments/` 维护 TLS、安全头、跨域及生产专用 443 站点。容器启动时 `render.sh` 将模板输出到容器内 `/etc/nginx/conf.d/`。模板修改后需重启 nginx 重新渲染，启动脚本或 Dockerfile 改动后需重新构建镜像。
+- 编辑 `templates/` 维护共用站点，`environments/` 维护 TLS、安全头、跨域及生产专用 443 站点。容器启动时 `render.sh` 将模板输出到容器内 `/etc/nginx/conf.d/`。模板修改后需重启 nginx 重新渲染，本地启动脚本或 Dockerfile 改动后需重新构建镜像，生产挂载文件被替换后重新创建 Nginx 容器。
 - `reference/production/` 是六份服务器配置的迁移快照，仅供对比，不能直接挂载。宿主机原 `conf.d/` 不进入镜像或版本库。下方旧笔记中的挂载方式仅作背景参考。
 - 本机具备 Python 3 和 envsubst 时，执行 `python3 nginx/check-config.py` 可离线检查两套模板。该检查使用占位文件验证证书路径，不验证证书内容和 Nginx 语法。部署后使用 `nginx -t` 检查实际配置。
 

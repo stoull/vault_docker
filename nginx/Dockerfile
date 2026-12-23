@@ -1,4 +1,5 @@
-FROM nginx:1.28-alpine
+ARG NGINX_BASE_IMAGE=nginx:1.28-alpine
+FROM ${NGINX_BASE_IMAGE}
 
 # 创建必要的目录
 RUN mkdir -p /usr/share/nginx/www \

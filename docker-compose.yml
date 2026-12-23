@@ -21,8 +21,8 @@ x-database: &database
   DB_DATABASE_IMAGE: ${DB_DATABASE_IMAGE:?请配置 DB_DATABASE_IMAGE}
   DB_DATABASE_HOME_CLIMATE: ${DB_DATABASE_HOME_CLIMATE:?请配置 DB_DATABASE_HOME_CLIMATE}
 
-x-mariadb-image: &mariadb-image ${MARIADB_IMAGE:-mariadb:13.1.2}
-x-app-image: &app-image ${APP_IMAGE:-stoull/vault-app:0.3}
+x-mariadb-image: &mariadb-image {file: docker-compose.images.yml, service: mariadb}
+x-app-image: &app-image {file: docker-compose.images.yml, service: app}
 x-root-password: &root-password ${MARIADB_ROOT_PASSWORD:-${DB_ROOT_PASSWORD:?请配置 DB_ROOT_PASSWORD}}
 x-logs: &mqtt-logs
   type: volume
@@ -34,7 +34,7 @@ x-logs: &mqtt-logs
 services:
   mariadb:
     <<: *service
-    image: *mariadb-image
+    extends: *mariadb-image
     stop_grace_period: 1m
     ports:
       - "${DB_BIND_IP:-127.0.0.1}:${DB_PORT:-3306}:3306"
@@ -57,7 +57,7 @@ services:
       - --max_connections=1000
 
   db-init:
-    image: *mariadb-image
+    extends: *mariadb-image
     restart: "no"
     depends_on:
       mariadb:
@@ -73,7 +73,7 @@ services:
 
   # 只初始化两个非 root 服务的可写目录。无网络、无密码。
   storage-init:
-    image: *mariadb-image
+    extends: *mariadb-image
     restart: "no"
     network_mode: none
     entrypoint: ["bash", "/prepare-storage.sh"]
@@ -84,7 +84,7 @@ services:
 
   mosquitto:
     <<: *service
-    image: ${MOSQUITTO_IMAGE:-eclipse-mosquitto:2.0.22-openssl}
+    extends: {file: docker-compose.images.yml, service: mosquitto}
     entrypoint: ["/bin/sh", "/usr/local/bin/start-mosquitto.sh"]
     environment:
       TZ: ${TZ:-Asia/Shanghai}
@@ -111,7 +111,7 @@ services:
   weather_getter:
     <<: *service
     profiles: [weather]
-    image: *app-image
+    extends: *app-image
     init: true
     command: ["python", "-u", "app/blueprints/smart_clock/weather_scheduler.py"]
     depends_on:
@@ -154,7 +154,7 @@ services:
 
   app:
     <<: *service
-    image: *app-image
+    extends: *app-image
     ports:
       - "${APP_BIND_IP:-127.0.0.1}:${APP_PORT:-9090}:9090"
     environment:
@@ -182,7 +182,7 @@ services:
 
   mqtt_client:
     <<: *service
-    image: ${MQTT_CLIENT_IMAGE:-stoull/mqtt_client:0.1}
+    extends: {file: docker-compose.images.yml, service: mqtt_client}
     init: true
     command: ["bash", "/mqtt-health.sh", "run"]
     ports:
@@ -220,7 +220,7 @@ services:
 
   nginx:
     <<: *service
-    image: ${NGINX_IMAGE:-nginx:1.28-alpine}
+    extends: {file: docker-compose.images.yml, service: nginx}
     depends_on:
       app:
         condition: service_healthy

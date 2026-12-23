@@ -2,4 +2,5 @@
 !Package.swift
 !Package.resolved
 !Sources/
+**/.env*
 Sources/config.json

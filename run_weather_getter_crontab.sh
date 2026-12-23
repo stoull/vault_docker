@@ -27,10 +27,8 @@ if [ "$uptime_seconds" -gt "$MIN_UPTIME" ]; then
     # 激活虚拟环境
     source "$PROJECT_ROOT/vault/venv/bin/activate"
 
-    # 加载 .env 文件中的环境变量
-    if [ -f "$PROJECT_ROOT/.env" ]; then
-        export $(grep -v '^#' "$PROJECT_ROOT/.env" | xargs)
-    fi
+    # 仅旧宿主机任务使用。让 Python 解析引号、空格及特殊字符。
+    export WEATHER_ENV_FILE="${DEPLOY_ENV_FILE:-$PROJECT_ROOT/.env}"
 
     # 更改指向数据库连接的配置
     export DB_HOST=localhost

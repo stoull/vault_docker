@@ -1,11 +1,13 @@
 """离线回归测试。只调用 compose config，不连接 Docker daemon 或读取真实环境文件。"""
 import json
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -43,6 +45,96 @@ class ComposeTest(unittest.TestCase):
 
     def model(self, mode):
         return json.loads(self.run_cli(mode, "compose", "config", "--format", "json").stdout)["services"]
+
+    def preview(self, folder, *args, success=True):
+        result = subprocess.run([str(ROOT / folder / "build-multiarch.sh"), "--env-file",
+                                 str(self.env_file), "--dry-run", *args], env=self.env,
+                                cwd=self.base, capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        return result.stdout
+
+    def test_release_and_deployment_share_images(self):
+        self.update(VAULT_APP_REPOSITORY="registry.example.org:5001/team/web", VAULT_APP_TAG="v2",
+                    MQTT_CLIENT_REPOSITORY="test/client", MQTT_CLIENT_TAG="v3",
+                    VAULT_NGINX_REPOSITORY="test/gateway", VAULT_NGINX_TAG="v4",
+                    NGINX_BASE_IMAGE="nginx:custom", MOSQUITTO_IMAGE="test/broker:4",
+                    VAULT_PYTHON_IMAGE="test/python:3", MQTT_SWIFT_IMAGE="test/swift:6",
+                    MQTT_RUNTIME_IMAGE="test/debian:12")
+        prod = self.model("production")
+        for service, folder, expected in [("app", "vault", "registry.example.org:5001/team/web:v2"),
+                                           ("mqtt_client", "mqtt_client", "test/client:v3")]:
+            self.assertEqual(prod[service]["image"], expected)
+            self.assertIn(expected, self.preview(folder))
+        self.assertEqual(prod["nginx"]["image"], "nginx:custom")
+        self.assertIn("test/gateway:v4", self.preview("nginx"))
+        self.assertNotIn("发布目标 nginx:custom", self.preview("nginx"))
+        self.assertIn("NGINX_BASE_IMAGE=nginx:custom", self.preview("nginx"))
+        self.assertIn("VAULT_PYTHON_IMAGE=test/python:3", self.preview("vault"))
+        self.assertIn("MQTT_SWIFT_IMAGE=test/swift:6", self.preview("mqtt_client"))
+        report = self.run_cli("production", "images").stdout
+        self.assertIn("registry.example.org:5001/team/web:v2", report)
+        self.assertNotIn(prod["app"]["environment"]["DB_PASSWORD"], report)
+        local = self.model("local")
+        self.assertEqual(local["app"]["build"]["args"]["VAULT_PYTHON_IMAGE"], "test/python:3")
+        self.assertEqual(local["mqtt_client"]["build"]["args"]["MQTT_RUNTIME_IMAGE"], "test/debian:12")
+        self.assertEqual(local["nginx"]["build"]["args"]["NGINX_BASE_IMAGE"], "nginx:custom")
+        self.assertTrue(all(local[k]["image"].endswith(":local") for k in ("app", "nginx", "mqtt_client")))
+        self.env["VAULT_APP_TAG"] = "temporary"
+        self.assertIn("team/web:temporary", self.preview("vault"))
+        self.assertTrue(self.model("production")["app"]["image"].endswith(":temporary"))
+        self.assertIn("registry.example.org:5001/team/web:v5", self.preview("vault", "--tag", "v5"))
+        self.preview("vault", "--tag", "bad:tag", success=False)
+        with self.env_file.open("a") as f:
+            f.write("NGINX_IMAGE=${VAULT_NGINX_REPOSITORY}:${VAULT_NGINX_TAG}\n")
+        self.assertEqual(self.model("production")["nginx"]["image"], "test/gateway:v4")
+        standalone = subprocess.check_output(
+            ["docker", "compose", "--env-file", str(self.env_file), "-f", "mosquitto/docker-compose.yml",
+             "config", "--images"], env=self.env, cwd=ROOT, text=True)
+        self.assertEqual(standalone.strip(), prod["mosquitto"]["image"])
+
+    def test_legacy_images_and_digest(self):
+        with self.env_file.open("a") as f:
+            f.write("APP_IMAGE=team/old:v1\nMQTT_CLIENT_IMAGE=team/oldmqtt:v2\nNGINX_IMAGE=custom/web:3\n")
+        prod = self.model("production")
+        self.assertEqual(prod["app"]["image"], "team/old:v1")
+        self.assertEqual(prod["mqtt_client"]["image"], "team/oldmqtt:v2")
+        self.assertEqual(prod["nginx"]["image"], "custom/web:3")
+        self.assertIn("team/old:v1", self.preview("vault"))
+        digest = "team/app@sha256:" + "a" * 64
+        self.update(APP_IMAGE=digest)
+        self.assertEqual(self.model("production")["app"]["image"], digest)
+        self.preview("vault", success=False)
+
+    def test_publish_commands_without_pushing(self):
+        spec = importlib.util.spec_from_file_location("build_image", ROOT / "deploy/build-image.py")
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        for service, folder, variable in (("app", "vault", "VAULT_PYTHON_IMAGE"),
+                                          ("mqtt_client", "mqtt_client", "MQTT_SWIFT_IMAGE"),
+                                          ("nginx", "nginx", "NGINX_BASE_IMAGE")):
+            with self.subTest(service=service), patch.dict(os.environ, self.env, clear=True):
+                config = builder.image_config(self.env_file, service)
+                # 实际解析 Compose，只模拟 buildx，避免触碰镜像仓库和本机缓存。
+                with patch.object(builder.subprocess, "run") as run, patch.object(Path, "home", return_value=self.base), \
+                        patch("builtins.print"):
+                    run.return_value.returncode = 0
+                    builder.publish(service, config, "test-build", True)
+                pushes = [call.args[0] for call in run.call_args_list if "--push" in call.args[0]]
+                self.assertEqual(len(pushes), 1)
+                command = pushes[0]
+                self.assertEqual(command[-1], str(ROOT / folder))
+                self.assertIn(config["image"].rsplit(":", 1)[0] + ":test-build", command)
+                self.assertIn(f"{variable}={config['build']['args'][variable]}", command)
+                self.assertFalse(any("PASSWORD" in arg for arg in command))
+
+    def test_mqtt_standalone_env(self):
+        path = self.base / "mqtt.env"
+        path.write_text("MQTT_PASSWORD='value with $ and # and ='\r\nDB_PASSWORD=ignored\nMQTT_TOPIC=last")
+        command = 'set -eu; source "$1"; test "$MQTT_PASSWORD" = \'value with $ and # and =\'; ' \
+                  'test "$DB_PASSWORD" = external; test "$MQTT_TOPIC" = last'
+        subprocess.run(["bash", "-c", command, "bash", str(ROOT / "mqtt_client/load_env.sh")],
+                       env=dict(self.env, MQTT_ENV_FILE=str(path), DB_PASSWORD="external"),
+                       cwd=self.base, check=True)
 
     def test_init_and_errors(self):
         before = self.env_file.read_bytes()

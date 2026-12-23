@@ -1,6 +1,9 @@
 .git
 .env*
+.local-backups/
 **/.env*
+*.env
+**/*.env
 **/__pycache__
 **/.venv
 **/.build

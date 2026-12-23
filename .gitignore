@@ -1,8 +1,10 @@
-# misc system
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+# 只跟踪不含凭据的模板，真实环境配置和迁移备份不入库。
+.env
+.env.*
+*.env
+!.env.example
+!.env.*.example
+/.local-backups/
 
 # macOS
 .DS_Store
@@ -19,8 +21,6 @@ nginx/conf.d/
 
 # ==== 环境和IDE ====
 # Environments
-.env
-.env*.swp
 .venv
 env/
 venv/

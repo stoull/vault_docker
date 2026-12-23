@@ -8,26 +8,19 @@ from loguru import logger
 
 from sqlalchemy import create_engine, inspect, text
 
-# 环境配置
-# 方案1：让 python-dotenv 自动向上寻找 .env（当前工作目录为执行命令所在目录）
-# load_dotenv()  # 如果你从项目根目录执行：python scripts/task_a.py
-
-# 方案2：指定路径，避免因为“在其他目录执行”找不到
 ROOT_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT_DIR / ".env")
 
 def print_current_env():
     print("DB_HOST =", os.getenv("DB_HOST"))
     print("DB_PORT =", os.getenv("DB_PORT"))
-    print("DB_ROOT_PASSWORD =", os.getenv("DB_ROOT_PASSWORD"))
 
     print("DB_DATABASE =", os.getenv("DB_DATABASE_IMAGE"))
     print("DB_USER =", os.getenv("DB_USER"))
-    print("DB_PASSWORD =", os.getenv("DB_PASSWORD"))
 
 # 把包所在的父目录临时加入 sys.path，然后按包名正常 import。
 import sys
-sys.path.insert(0, "/Users/hut/Desktop/Vault/vault")   # 加入父目录（不是包目录本身）
+sys.path.insert(0, str(ROOT_DIR))
 
 from app.blueprints.image_service.image_db_initializer import init_db, add_image_types
 from app.blueprints.image_service.image_db import db_manager

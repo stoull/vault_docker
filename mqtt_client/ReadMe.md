@@ -19,13 +19,15 @@
 
 ## Compose 部署
 
-在仓库根目录按 [部署手册](../Deployment%20Manual.md) 准备根目录环境文件，执行 `./deploy.py local up` 或 `./deploy.py production up`。主 Compose 不读取此目录的 .env。客户端使用家庭数据库和内置 Broker，等待数据库、日志卷及 Broker 就绪后启动。
+在仓库根目录按 [部署手册](../Vault部署与调试手册.md) 准备根目录环境文件，执行 `./deploy.py local up` 或 `./deploy.py production up`。主 Compose 不读取此目录的 .env。客户端使用家庭数据库和内置 Broker，等待数据库、日志卷及 Broker 就绪后启动。
 
 本地镜像提供 `GET /health`，默认宿主机地址为 `http://127.0.0.1:8044/health`。订阅成功且数据库健康时返回 200。Hub 0.1 镜像使用单独的兼容探针，查看 `./deploy.py production ps`。
 
 ## 独立运行 Swift
 
-脱离 Compose 时，参照 `env.example` 设置常规进程环境变量。连接地址、账号、密码和主题由 `Sources/Configuration.swift` 读取。确保网络可达且账号已授权，再运行 `swift build` 和 `swift run`。
+脱离 Compose 时，复制 [独立运行示例](.env.example) 为本目录的 `.env`，填写可访问的连接地址、账号和密码，再运行 `./run.sh`。也可用 `MQTT_ENV_FILE=/path/to/client.env ./run.sh` 指定配置。每行填写一个 `KEY=value`，不会展开变量或执行 shell 命令，已有进程变量优先。直接用 `swift run` 时请自行导出进程变量。
+
+镜像发布配置见[镜像版本管理](../Vault部署与调试手册.md#镜像版本管理)。
 
 ## 数据库结构
 

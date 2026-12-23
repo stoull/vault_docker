@@ -1,0 +1,31 @@
+# 主 Compose 通过 extends 引用，发布脚本单独解析本文件，无需数据库密码或证书。
+# 默认值兼容未配置镜像的旧实例。完整引用优先，支持使用仓库摘要锁定版本。
+services:
+  app:
+    image: &app ${APP_IMAGE:-${VAULT_APP_REPOSITORY:-stoull/vault-app}:${VAULT_APP_TAG:-0.3}}
+  mqtt_client:
+    image: &mqtt-client ${MQTT_CLIENT_IMAGE:-${MQTT_CLIENT_REPOSITORY:-stoull/mqtt_client}:${MQTT_CLIENT_TAG:-0.1}}
+  nginx:
+    image: ${NGINX_IMAGE:-${NGINX_BASE_IMAGE:-nginx:1.28-alpine}}
+  mariadb:
+    image: ${MARIADB_IMAGE:-mariadb:13.1.2}
+  mosquitto:
+    image: ${MOSQUITTO_IMAGE:-eclipse-mosquitto:2.0.22-openssl}
+
+  # 仅供本地构建与发布。未配置的基础镜像沿用 Dockerfile 的默认值。
+  vault_app:
+    image: *app
+    build:
+      context: ./vault
+      args: [VAULT_PYTHON_IMAGE]
+  vault_mqtt_client:
+    image: *mqtt-client
+    build:
+      context: ./mqtt_client
+      args: [MQTT_SWIFT_IMAGE, MQTT_RUNTIME_IMAGE]
+  # 自建 Nginx 有单独的仓库，发布脚本不将 NGINX_IMAGE 当作推送目标。
+  vault_nginx:
+    image: ${VAULT_NGINX_REPOSITORY:-stoull/vault-nginx}:${VAULT_NGINX_TAG:-0.3}
+    build:
+      context: ./nginx
+      args: [NGINX_BASE_IMAGE]

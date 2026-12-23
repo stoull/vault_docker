@@ -11,29 +11,9 @@ from .blueprints import register_blueprints
 from .response import register_global_error_handlers
 
 def load_env():
-    """
-    分层加载环境变量：
-    1. 基础 .env（可选）
-    2. 按 APP_ENV 选择 .env.{env_name}
-    3. 可选 .env.development 覆盖个人配置
-    加载顺序后面的会覆盖前面的同名变量。
-    """
-    base_dir = Path(__file__).resolve().parent.parent
-    # 1) 通用
-    logger.info("===== 加载通用变量文件 : .env")
-    load_dotenv(base_dir / ".env", override=False)
+    """仅供独立运行时加载 vault/.env，显式传入的环境变量始终优先。"""
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 
-    # 打印环境变量
-    app_env = os.getenv('APP_ENV')
-    logger.info(f"===== 环境变量 APP_ENV : {app_env}")
-
-
-    # 2) 环境专用
-    # app_env = os.getenv("APP_ENV", "development").lower()
-    # logger.info(f"===== 加载.evn变量文件 : .env.{app_env}")
-    # load_dotenv(base_dir / f".env.{app_env}", override=True)
-    # 3) 个人本地覆盖（不要提交到版本库）
-    # load_dotenv(base_dir / ".env.local_dev", override=True)
 
 def _resolve_config(config_path: str):
     module_path, class_name = config_path.rsplit(".", 1)
@@ -58,13 +38,17 @@ def create_app(config_class=None) -> Flask:
     # 1) 直接传 config_class
     # 2) 通过环境变量 CONFIG_CLASS（优先级更低）
     if config_class is None:
-        config_path = os.getenv("CONFIG_CLASS", "config.DevelopmentConfig")
+        production = os.getenv("APP_ENV", "").lower() == "production"
+        default = "config.ProductionConfig" if production else "config.DevelopmentConfig"
+        config_path = os.getenv("CONFIG_CLASS") or default
         logger.info(f"===== 环境变量 config_path : {config_path}")
         config_obj = _resolve_config(config_path)
     else:
         logger.info(f"===== 环境变量 config_class : {config_class} ")
         config_obj = config_class
 
+    if hasattr(config_obj, "validate_environment"):
+        config_obj.validate_environment()
     flask_app.config.from_object(config_obj)
 
     # 配置 跨域资源共享（Cross-origin resource sharing)
@@ -76,14 +60,6 @@ def create_app(config_class=None) -> Flask:
          allow_headers=["Content-Type", "Authorization", "X-Requested-With", "X-Requested-With, X-Request-ID"],
          expose_headers=["X-Total-Count"],  # 可选：让前端可读这些自定义响应头
          max_age=86400)  # 预检结果缓存
-
-    # 打印所有环境变量
-    # logger.info("===== 环境变量 ====")
-    # for key, value in os.environ.items():
-    #     logger.info(f"{key}={value}")
-
-    # 可选：让 vault.config 再读取“动态值型”变量（不想写入类里）
-    # vault.config['SOME_RUNTIME_FLAG'] = os.getenv('SOME_RUNTIME_FLAG', 'off')
 
     # 全局错误处理，对所有blueprint都生效
     register_global_error_handlers(flask_app)
@@ -97,5 +73,5 @@ def create_app(config_class=None) -> Flask:
     return flask_app
 
 if __name__ == '__main__':
-    app = create_app(config_class="config.DevelopmentConfig")
+    app = create_app()
     app.run(host='0.0.0.0', port=9090, debug=True)

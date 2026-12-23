@@ -1,7 +1,7 @@
 # docker compose 默认加载此文件。构建使用独立标签，不覆盖 Docker Hub 的同名镜像。
 services:
   app:
-    build: ./vault
+    extends: {file: docker-compose.images.yml, service: vault_app}
     environment:
       # 由本地版 config.py 根据 DB_* 编码密码，避免直接拼接 URL。
       DATABASE_URL: !reset null
@@ -12,10 +12,10 @@ services:
     image: ${COMPOSE_PROJECT_NAME}-app:local
     pull_policy: never
   mqtt_client:
-    build: ./mqtt_client
+    extends: {file: docker-compose.images.yml, service: vault_mqtt_client}
     image: ${COMPOSE_PROJECT_NAME}-mqtt-client:local
     pull_policy: build
   nginx:
-    build: ./nginx
+    extends: {file: docker-compose.images.yml, service: vault_nginx}
     image: ${COMPOSE_PROJECT_NAME}-nginx:local
     pull_policy: build

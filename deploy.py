@@ -13,6 +13,7 @@ import sys
 ROOT = Path(__file__).resolve().parent
 DEFAULT_ENV = {"local": ".env", "production": ".env.production.local"}
 WEATHER_SCRIPT = "app/blueprints/smart_clock/weather_scheduler.py"
+LEGACY_APP_IMAGE = "stoull/vault-app:0.3"
 
 
 def init_file(path, production):
@@ -54,8 +55,8 @@ def check_weather(service, production, once=False):
     Settings.from_env(env)
     api_keys(env)
     read_locations(Path(config["source"]) / "locations.json")
-    if production and service["image"].split("@")[0] == "stoull/vault-app:0.3":
-        raise ValueError("请把 APP_IMAGE 更新为已发布且包含 weather_scheduler.py 的新版镜像，0.3 不支持")
+    if production and service["image"].split("@")[0] == LEGACY_APP_IMAGE:
+        raise ValueError("请将 VAULT_APP_TAG 更新为已发布且含天气调度器的版本，并检查旧 APP_IMAGE 覆盖值。0.3 不支持")
     print("天气配置预检通过。请确认已停用宿主机天气 cron。", flush=True)
     return True
 
@@ -129,9 +130,9 @@ def check(services, production):
             warn("新库将创建账号和三个数据库。启用天气采集会自动补齐天气表，其他业务表请执行 init-tables 或导入备份。")
     except PermissionError:
         warn("宿主机用户无权查看 MariaDB 数据目录，请确认镜像与原数据库版本兼容。")
-    for legacy in ("nginx/.env", "mqtt_client/.env"):
+    for legacy in (".env.development", ".env.production", "nginx/.env", "vault/.env.development", "vault/.env.local_dev"):
         if (ROOT / legacy).is_file():
-            warn(f"不再加载 {legacy}，有自定义配置时请迁移到本次使用的根目录环境文件。")
+            warn(f"主 Compose 不自动加载 {legacy}，请核对本次使用的环境文件。")
 
     app = services["app"]["environment"]
     db = services["db-init"]["environment"]
@@ -151,7 +152,7 @@ def check(services, production):
                 "mysql", "sys", "information_schema", "performance_schema"}:
             errors.append(f"请检查 {key}，应为普通数据库名")
     if production and ("@" in db["DB_PASSWORD"] or re.search(r"%[A-Fa-f0-9]{2}", db["DB_PASSWORD"])):
-        if services["app"]["image"].startswith("stoull/vault-app:0.3"):
+        if services["app"]["image"].split("@")[0] == LEGACY_APP_IMAGE:
             errors.append("Vault 0.3 直接拼接数据库 URL，密码含 @ 或百分号转义。请使用支持 URL 编码的新版镜像。")
     if not client["MQTT_KEEP_ALIVE"].isdigit() or not 1 <= int(client["MQTT_KEEP_ALIVE"]) <= 65535:
         errors.append("MQTT_KEEP_ALIVE 应为 1 到 65535 的整数")
@@ -201,7 +202,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, help="替换当前模式的环境文件")
     parser.add_argument("mode", choices=DEFAULT_ENV)
-    parser.add_argument("action", choices=["init", "check", "up", "init-tables", "weather-once",
+    parser.add_argument("action", choices=["init", "images", "check", "up", "init-tables", "weather-once",
                                            "ps", "logs", "down", "compose"])
     parser.add_argument("args", nargs=argparse.REMAINDER, help="logs 或 compose 的额外参数")
     args = parser.parse_args()
@@ -239,6 +240,11 @@ def main():
         print(f"提示：建议 chmod 600 {path}，避免其他用户读取密码。", file=sys.stderr)
     model = json.loads(run("config", "--format", "json", capture=True).stdout)
     print(f"模式 {args.mode}，项目 {model['name']}，环境文件 {path}", flush=True)
+    if args.action == "images":
+        for name, service in sorted(model["services"].items()):
+            note = "（可选）" if name == "weather_getter" else ""
+            print(f"{name:16} {service['image']}{note}")
+        return
     core = model["services"]
     weather = core.pop("weather_getter")
     if args.action != "weather-once":

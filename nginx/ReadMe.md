@@ -1,6 +1,6 @@
 # Nginx 本地与生产部署
 
-在仓库根目录按 [部署手册](../Deployment%20Manual.md) 操作。主 Compose 只读取当前模式的一份根目录环境文件。此目录的 `.env.local.example` 和 `.env.production.example` 供离线渲染测试使用。
+在仓库根目录按 [部署手册](../Vault部署与调试手册.md) 操作。主 Compose 只读取当前模式的一份根目录环境文件。无需本目录的环境文件。离线测试通过 Compose 和根目录的公开模板获取实际渲染参数。
 
 ## 本地 HTTP
 
@@ -15,7 +15,7 @@ curl -f http://127.0.0.1/health
 
 ## 生产 HTTPS
 
-在 `.env.production.local` 填写 `NGINX_HOST`。证书默认放在 `nginx/certs/server.pem` 和 `nginx/certs/server.key`。生产模式使用官方镜像并只读挂载仓库内的配置与渲染脚本。80 保留 HTTP，443、8000、8010、8050、9000 提供 HTTPS。
+在 `.env.production.local` 填写 `NGINX_HOST`。证书默认放在 `nginx/certs/server.pem` 和 `nginx/certs/server.key`。生产默认使用 `NGINX_BASE_IMAGE` 指向的官方镜像并只读挂载仓库内的配置与渲染脚本。80 保留 HTTP，443、8000、8010、8050、9000 提供 HTTPS。
 
 ```sh
 ./deploy.py production check
@@ -27,7 +27,7 @@ curl -f http://127.0.0.1/health
 
 - 编辑 `templates/` 维护共用站点，`environments/` 维护 TLS、安全头、跨域及生产专用 443 站点。容器启动时 `render.sh` 将模板输出到容器内 `/etc/nginx/conf.d/`。模板修改后需重启 nginx 重新渲染，本地启动脚本或 Dockerfile 改动后需重新构建镜像，生产挂载文件被替换后重新创建 Nginx 容器。
 - `reference/production/` 是六份服务器配置的迁移快照，仅供对比，不能直接挂载。宿主机原 `conf.d/` 不进入镜像或版本库。下方旧笔记中的挂载方式仅作背景参考。
-- 本机具备 Python 3 和 envsubst 时，执行 `python3 nginx/check-config.py` 可离线检查两套模板。该检查使用占位文件验证证书路径，不验证证书内容和 Nginx 语法。部署后使用 `nginx -t` 检查实际配置。
+- 本机具备 Python 3、Docker Compose 和 envsubst 时，执行 `python3 nginx/check-config.py` 可离线检查两套模板。该检查使用占位文件验证证书路径，不验证证书内容和 Nginx 语法。部署后使用 `nginx -t` 检查实际配置。
 
 ---
 

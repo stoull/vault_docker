@@ -168,6 +168,16 @@ def collect(db, cities, active, current_api, forecast_api, forecast_hours=3, int
 
 
 def main():
+    if os.getenv("WEATHER_ENV_FILE"):
+        from dotenv import dotenv_values
+        from pathlib import Path
+        path = Path(os.environ["WEATHER_ENV_FILE"])
+        if not path.is_file():
+            raise SystemExit(f"宿主机采集缺少环境文件 {path}")
+        for key, value in dotenv_values(path).items():
+            if value is not None and (key in {"DB_PORT", "DB_USER", "DB_PASSWORD", "DB_DATABASE_HOME_CLIMATE"}
+                                      or key.startswith("WEATHER_")):
+                os.environ.setdefault(key, value)
     from home_db import db_manager
 
     settings = Settings.from_env(os.environ)

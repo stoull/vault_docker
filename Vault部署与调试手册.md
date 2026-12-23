@@ -9,6 +9,64 @@
 
 **已有部署先看[升级与切换](#升级与切换)**。两种模式默认沿用当前目录的 Compose 项目名和宿主机数据目录。切换环境文件不会隔离数据库。
 
+## 环境文件
+
+Docker 部署只需根目录的一份环境文件。两种模式共用 [.env.example](.env.example)，`init` 会生成独立凭据，生产模式还会清空 `NGINX_HOST` 提醒填写域名。已有实例沿用原凭据，不要把示例文件直接覆盖到已有配置。
+
+| 场景 | 读取位置 | 如何准备 |
+| --- | --- | --- |
+| 本地 Compose | 根目录 `.env` | `./deploy.py local init` |
+| 生产 Compose | 根目录 `.env.production.local` | `./deploy.py production init` |
+| 脱离容器运行 Flask 或 Vault 迁移 | `vault/.env` | 仅需要时复制 [vault/.env.example](vault/.env.example)，设置应用密钥、数据库账号和本机可访问的主机及端口 |
+| 脱离容器运行 Swift | `mqtt_client/.env` | 仅需要时复制 [mqtt_client/.env.example](mqtt_client/.env.example)，填写实际值，运行 `./mqtt_client/run.sh` |
+
+- `./deploy.py --env-file /path/to/vault.env production check` 可以指定其他文件。已导出的同名进程变量优先。环境文件含密码时请设为仅本人可读写。不要分享完整的 `docker compose config` 输出。
+- 各子目录的 `.env` 不参与主 Compose。Nginx 的域名、端口、证书和 Mosquitto 账号都在根目录配置。Nginx 离线测试直接解析主 Compose 和公开模板，不加载本机凭据。
+- Vault 直接运行时，`APP_ENV=production` 选择生产配置，显式指定的 `CONFIG_CLASS` 优先。Swift 独立入口接受 `MQTT_ENV_FILE` 指定路径，按字面量读取每行的 `KEY=value`，不执行命令或展开变量。直接用 `swift run` 则只读取进程环境。
+- 保留的宿主机天气 cron 默认从根目录 `.env` 读取采集参数及应用数据库凭据，可用 `DEPLOY_ENV_FILE` 指定其他路径。MariaDB 备份和跨机器同步继续使用独立的 `DB_PASSWORD_FILE`，其中包含备份与 SSH 专用配置。
+
+## 镜像版本管理
+
+**在当前模式的根目录环境文件中设置镜像仓库和版本。** 构建脚本和生产部署都通过 [docker-compose.images.yml](docker-compose.images.yml) 解析镜像。这个文件由主配置引用，部署时需要一起同步。本地 `up` 使用带项目名前缀的 `:local` 标签，不会覆盖发布镜像。
+
+| 镜像 | 仓库和版本 | 说明 |
+| --- | --- | --- |
+| Vault、天气采集 | `VAULT_APP_REPOSITORY`、`VAULT_APP_TAG` | 两个服务共用一个版本 |
+| MQTT 客户端 | `MQTT_CLIENT_REPOSITORY`、`MQTT_CLIENT_TAG` | 同时控制构建和生产拉取 |
+| Python 和 Swift 基础镜像 | `VAULT_PYTHON_IMAGE`、`MQTT_SWIFT_IMAGE`、`MQTT_RUNTIME_IMAGE` | 本地与多架构发布共用。直接执行 docker build 时沿用 Dockerfile 默认值，或用 --build-arg 显式指定 |
+| Nginx | `NGINX_BASE_IMAGE` | 默认生产镜像，也是本地和多架构构建的基础镜像 |
+| 自建 Nginx | `VAULT_NGINX_REPOSITORY`、`VAULT_NGINX_TAG` | 推送目标独立于官方基础镜像。要部署自建版本，在定义这两个变量后启用模板中的 `NGINX_IMAGE=${VAULT_NGINX_REPOSITORY}:${VAULT_NGINX_TAG}` |
+| MariaDB、Mosquitto | `MARIADB_IMAGE`、`MOSQUITTO_IMAGE` | 填写完整镜像引用 |
+
+**旧配置迁移。** `APP_IMAGE`、`MQTT_CLIENT_IMAGE`、`NGINX_IMAGE` 非空时分别覆盖组合结果，可继续使用完整的 `仓库:版本` 或 `仓库@sha256:摘要`。摘要只用于拉取。若原文件有 `APP_IMAGE=stoull/vault-app:0.3`，请移除这行并改成下方两行，再通过 `VAULT_APP_TAG` 升级。也要排除 shell 中同名的旧覆盖值。
+
+```dotenv
+VAULT_APP_REPOSITORY=stoull/vault-app
+VAULT_APP_TAG=0.3
+```
+
+### 预览与发布
+
+```sh
+./deploy.py local images
+./deploy.py production images
+./vault/build-multiarch.sh --env-file .env.production.local --dry-run
+./mqtt_client/build-multiarch.sh --env-file .env.production.local --dry-run
+./nginx/build-multiarch.sh --env-file .env.production.local --dry-run
+```
+
+`images` 显示该模式解析出的服务与目标镜像。查看实际运行版本用 `./deploy.py production ps`。三个发布脚本不带参数时只预览，按 `--env-file`、`DEPLOY_ENV_FILE`、根目录 `.env.production.local`、`.env`、`.env.example` 的顺序选取一份配置。显式路径相对于执行命令的目录。构建机也可以用只含镜像变量的文件，无需复制服务器密钥。
+
+只想临时试一个标签时，可用 `VAULT_APP_TAG=0.4 ./vault/build-multiarch.sh`。如果旧文件保留了完整引用，使用 `./vault/build-multiarch.sh --tag 0.4` 可以单次覆盖标签。这两种写法都不会回写配置文件。
+
+**实际发布会推送到镜像仓库。** 先在构建机选择新标签，核对预览目标和推送权限，确认后加 `--push`。下面以配置文件已改为新版本的 Vault 为例。脚本构建 linux/amd64 和 linux/arm64 两个平台。MQTT 还会推送 `latest`，Vault 和自建 Nginx 会额外加载本地 arm64 镜像。
+
+```sh
+./vault/build-multiarch.sh --env-file .env.production.local --push
+```
+
+如果构建机和服务器分开，确保服务器使用刚发布的仓库和标签，再运行 `./deploy.py production images`、`./deploy.py production check` 和 `./deploy.py production up`。回滚时改回旧标签并重新部署。不要覆盖需要保留的旧版本。
+
 ## 本地启动
 
 ```sh
@@ -96,7 +154,7 @@ docker compose run --rm --no-deps -T -v "$PWD/vault/tests:/app/tests:ro" app \
 
 ## 生产部署
 
-1. 将项目文件放到服务器，包括 `deploy/`、`mariadb/`、`mosquitto/` 和 `nginx/` 下的脚本、模板及站点资源。不要复制开发数据库、真实密码或私钥到镜像。
+1. 将项目文件放到服务器，包括根目录的 Compose 文件（含 `docker-compose.images.yml`）以及 `deploy/`、`mariadb/`、`mosquitto/` 和 `nginx/` 下的脚本、模板及站点资源。不要复制开发数据库、真实密码或私钥到镜像。
 2. 新实例执行 `./deploy.py production init`。编辑生成的 `.env.production.local`，设置 `NGINX_HOST` 为证书覆盖的域名，不带协议、路径或端口。已有实例沿用现有密码和数据路径。
 3. 准备下列文件。证书目录以只读方式挂载。保留私钥的最小读取权限，部署用户需要能读取证书与私钥。CA 签发私钥不要放入服务挂载目录。
 
@@ -123,7 +181,7 @@ docker compose run --rm --no-deps -T -v "$PWD/vault/tests:/app/tests:ro" app \
 | MariaDB 与两个初始化任务 | `mariadb:13.1.2` | 与本次检查的已有数据版本一致。升级其他服务器时先设置与原实例兼容的版本 |
 | Mosquitto | `eclipse-mosquitto:2.0.22-openssl` | 需要 mosquitto_sub、mosquitto_passwd 和 TLS 支持 |
 
-镜像可在根目录环境文件中改为已发布的标签或 `仓库@sha256:摘要`。本地构建不会推送镜像。生产所用的应用程序取决于所选镜像，仓库内新改动需要另行发布才会进入生产镜像。不要用旧的 `build-multiarch.sh` 验证本地构建，它含推送操作。
+镜像可在根目录环境文件中改为已发布的标签或 `仓库@sha256:摘要`。本地构建不会推送镜像。生产所用的应用程序取决于所选镜像，仓库内新改动需要另行发布才会进入生产镜像。发布步骤见[镜像版本管理](#镜像版本管理)。
 
 ## 天气采集
 
@@ -134,10 +192,11 @@ docker compose run --rm --no-deps -T -v "$PWD/vault/tests:/app/tests:ro" app \
 **发布镜像仅由镜像维护者执行。** 在有推送权限的构建机上，可从项目根目录执行以下命令。示例使用新标签 `0.4`，请先确认标签可用。命令会推送到 Docker Hub，本地调试和服务器拉取镜像时都无需执行。
 
 ```sh
-docker buildx build --platform linux/amd64,linux/arm64 -t stoull/vault-app:0.4 --push ./vault
+./vault/build-multiarch.sh --tag 0.4 --dry-run
+./vault/build-multiarch.sh --tag 0.4 --push
 ```
 
-1. **先准备镜像和数据库。** 保持 `WEATHER_ENABLED=false`。生产环境的旧 `stoull/vault-app:0.3` 不含调度器。用本次代码从 `vault/` 构建并发布一个新的 Docker Hub 标签，把 `.env.production.local` 中的 `APP_IMAGE` 指向该标签。部署目录需包含 `vault/app/blueprints/smart_clock/weather_settings.py` 供预检使用。先执行 `./deploy.py production up` 更新核心服务，核对数据路径和现有业务。空库首次采集自动创建缺少的天气表，旧表不会自动改列或索引。早期未使用地点标识的数据库请先备份，按[旧库迁移说明](vault/app/blueprints/smart_clock/WEATHER.md)处理。
+1. **先准备镜像和数据库。** 保持 `WEATHER_ENABLED=false`。生产环境的旧 `stoull/vault-app:0.3` 不含调度器。用本次代码从 `vault/` 构建并发布一个新的 Docker Hub 标签，把 `.env.production.local` 中的 `VAULT_APP_TAG` 指向该标签，移除旧的 `APP_IMAGE` 覆盖值。部署目录需包含 `vault/app/blueprints/smart_clock/weather_settings.py` 供预检使用。先执行 `./deploy.py production up` 更新核心服务，核对数据路径和现有业务。空库首次采集自动创建缺少的天气表，旧表不会自动改列或索引。早期未使用地点标识的数据库请先备份，按[旧库迁移说明](vault/app/blueprints/smart_clock/WEATHER.md)处理。
 2. **迁移地点。** 执行 `cp -n weather/locations.example.json weather/locations.json`，把原 `weather_config.py` 的 `ACTIVE_LOCATION` 和 `CITIES` 填入 JSON，保留原地点标识和经纬度。仅放地点信息，使用双引号，末项后不加逗号。默认目录 `./weather` 整体只读挂载，容器用户 UID 1000 需要目录的遍历权限和文件的读权限。需要分别配置两套地点时，通过 `WEATHER_CONFIG_DIR` 指定独立的专用目录，文件名仍为 `locations.json`。
 3. **迁移密钥。** 将原来的 `API_KEY`、`API_KEY2`、`API_KEY3` 分别填入当前环境文件的 `WEATHER_API_KEY`、`WEATHER_API_KEY2`、`WEATHER_API_KEY3`。第一项必填，未使用的备用密钥留空。密钥不要放入 JSON 或提交到 Git。已有环境文件可从 [.env.example](.env.example) 补齐天气配置。
 4. **切换调度。** 用原任务所属账号执行 `crontab -e`，只注释 `*/5 * * * * /home/hut/vault_docker/run_weather_getter_crontab.sh`，等当前任务结束。然后执行 `./deploy.py production weather-once` 验证采集和写入。成功后设置 `WEATHER_ENABLED=true` 并运行下列命令。本地使用 `.env`，命令中的 `production` 换成 `local` 即可。
@@ -171,6 +230,7 @@ docker buildx build --platform linux/amd64,linux/arm64 -t stoull/vault-app:0.4 -
 - **先备份**数据库、共享文件、Mosquitto 的 `config/passwd`、数据及证书。查看 [MariaDB 备份说明](mariadb/README.md)。默认备份脚本使用固定的三个库名，更名时需同步核对。核实原实例的 MariaDB 版本，避免在切换 Compose 时意外更换数据库版本。
 - 只维护当前模式选定的一份根目录环境文件。原 `.env` 仍能用于本地。要在原服务器使用生产模式，可用 `cp -n .env .env.production.local`，再按模板补齐域名和配置。原 `.env.development`、`.env.production`、`nginx/.env`、`mqtt_client/.env` 和 `vault/.env*` 不参与主 Compose 部署。
 - MQTT 原 `DB_USERNAME`、`DB_PASSWORD`、`DB_DATABASE` 取自根目录 `DB_USER`、`DB_PASSWORD`、`DB_DATABASE_HOME_CLIMATE`。迁移自定义的 `MQTT_CLIENT_ID`、`MQTT_TOPICS`、`MQTT_KEEP_ALIVE`。多个主题用逗号分隔，清空 `MQTT_TOPICS` 后使用 `MQTT_TOPIC`。单独的订阅账号可设置 `MQTT_USERNAME` 与 `MQTT_PASSWORD`，需事先创建并授权。
+- 旧 `MQTT_WebSocket_PORT`、`MQTTS_WebSocket_PORT` 分别迁移为 `MQTT_WS_PORT`、`MQTTS_WS_PORT`。两种写法同时存在时优先使用新名称。
 - 从旧 Nginx 配置迁移 `NGINX_HOST`、端口及证书位置。证书目录和文件名分别使用 `NGINX_CERTS_PATH`、`SSL_CERT_FILE`、`SSL_KEY_FILE`。模式自动选择 `APP_ENV`、`CONFIG_CLASS`、`NGINX_ENV`、`SSL_ENABLED` 和 Broker 证书要求。旧 `DATABASE_URL` 不必复制，Compose 按数据库配置生成。旧 `MARIADB_ROOT_PASSWORD` 优先于 `DB_ROOT_PASSWORD`，保留一种即可。
 - 同一台机器复用数据时，先用原模式 `down`，核对目标环境的凭据和路径后再 `up`。保留原项目名，避免两个数据库实例打开同一目录。需要同时运行两套实例时，建议使用两个项目副本，分别配置 `COMPOSE_PROJECT_NAME`、全部发布端口及独立的数据库、共享目录和 Mosquitto 配置、数据与日志路径。自定义 Broker 配置目录需包含 `mosquitto.conf` 和 `acl.conf`。
 - 其他配置文件用 `./deploy.py --env-file /path/to/vault.env production check`，后续所有命令保持相同参数。宿主机已导出的同名环境变量优先，排查配置不生效时先检查 shell。带美元符号或井号的密码建议用单引号包裹。不要将完整的 `docker compose config` 输出贴到工单，它可能包含凭据。
@@ -208,7 +268,7 @@ docker buildx build --platform linux/amd64,linux/arm64 -t stoull/vault-app:0.4 -
 
 Vault 写入 `SHARED_DATA_PATH/image`，Nginx 只读共享目录，旧的静态图片路径 `uploads/image` 保留。初始化只设置新目录和专用日志卷的权限。已有图片目录不可写时，按日志核对宿主机实际目录、容器 UID 映射、ACL、SELinux 或 Docker Desktop 文件共享设置。仅授权必要路径，避免全目录递归改权限。MariaDB 数据默认在 `mariadb/data`，Mosquitto 持久化数据和文件日志在 `mosquitto/data`、`mosquitto/log`。Nginx 和 Swift 日志使用命名卷。Docker 标准输出按每个容器 10 MB × 3 个文件轮转，Broker 文件日志仍需宿主机轮转。
 
-默认 Hub MQTT 0.1 不提供 HTTP 8044。兼容脚本检查本次启动的订阅日志及两条已建立的 TCP 连接，持续异常约 30 秒后退出，由 Docker 重启。生产 8050 的 `/health-nginx` 只检查代理，转发给旧客户端的 HTTP 请求可能返回 502。本地新镜像在收到全部订阅确认后提供 `/health`，根据 MQTT 连接与数据库定期查询结果响应，断线后退出重订阅。希望生产也使用该接口时，需将新版客户端发布到新的 Hub 标签并更新 `MQTT_CLIENT_IMAGE`。
+默认 Hub MQTT 0.1 不提供 HTTP 8044。兼容脚本检查本次启动的订阅日志及两条已建立的 TCP 连接，持续异常约 30 秒后退出，由 Docker 重启。生产 8050 的 `/health-nginx` 只检查代理，转发给旧客户端的 HTTP 请求可能返回 502。本地新镜像在收到全部订阅确认后提供 `/health`，根据 MQTT 连接与数据库定期查询结果响应，断线后退出重订阅。希望生产也使用该接口时，需将新版客户端发布到新的 Hub 标签并更新 `MQTT_CLIENT_TAG`，并检查旧 `MQTT_CLIENT_IMAGE` 覆盖值。
 
 ## 排查与日常维护
 
@@ -243,4 +303,4 @@ docker compose --env-file .env.production.local -f docker-compose.yml -f docker-
 docker compose --env-file .env.production.local -f docker-compose.yml -f docker-compose.production.yml up -d --no-build --pull never --wait --wait-timeout 240
 ```
 
-本机可执行 `python3 deploy/test_compose.py -v` 检查配置和失败路径。安装 envsubst 后可执行 `python3 nginx/check-config.py` 检查两套站点模板。更多细节见 Docker 的 [配置合并说明](https://docs.docker.com/compose/how-tos/multiple-compose-files/merge/) 和 [依赖启动条件](https://docs.docker.com/compose/how-tos/startup-order/)。
+本机可执行 `python3 deploy/test_compose.py -v` 检查配置和失败路径。安装 Docker Compose 和 envsubst 后可执行 `python3 nginx/check-config.py` 检查两套站点模板。更多细节见 Docker 的 [配置合并说明](https://docs.docker.com/compose/how-tos/multiple-compose-files/merge/) 和 [依赖启动条件](https://docs.docker.com/compose/how-tos/startup-order/)。

@@ -67,8 +67,10 @@ class TestingConfig(BaseConfig):
 class ProductionConfig(BaseConfig):
     DEBUG = False
     ENV = "production"
-    # 强制要求某些变量存在
-    if not os.getenv("DATABASE_URL") and not all(os.getenv(k) for k in ("DB_HOST", "DB_USER", "DB_PASSWORD", "DB_DATABASE")):
-        raise RuntimeError("DATABASE_URL is required in production")
-    if os.getenv("SECRET_KEY") in (None, "dev-insecure-key"):
-        raise RuntimeError("SECRET_KEY must be set securely in production")
+    # 仅在选中生产配置时校验，导入配置模块不应阻止本地调试。
+    @staticmethod
+    def validate_environment():
+        if not os.getenv("DATABASE_URL") and not all(os.getenv(k) for k in ("DB_HOST", "DB_USER", "DB_PASSWORD", "DB_DATABASE")):
+            raise RuntimeError("DATABASE_URL or DB_* is required in production")
+        if not os.getenv("SECRET_KEY") or os.getenv("SECRET_KEY") == "dev-insecure-key":
+            raise RuntimeError("SECRET_KEY must be set securely in production")

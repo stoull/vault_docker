@@ -1,4 +1,5 @@
-FROM python:3.13-slim
+ARG VAULT_PYTHON_IMAGE=python:3.13-slim
+FROM ${VAULT_PYTHON_IMAGE}
 
 WORKDIR /app
 COPY requirements.txt .

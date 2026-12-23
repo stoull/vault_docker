@@ -4,6 +4,8 @@
 
 可选服务 `weather_getter` 复用 Vault 镜像，默认关闭。启用前请按[天气采集](Vault部署与调试手册.md#天气采集)迁移密钥和地点，停用原有宿主机 cron。
 
+[镜像版本管理](Vault部署与调试手册.md#镜像版本管理)使用根目录环境文件中的 `VAULT_APP_TAG` 和 `MQTT_CLIENT_TAG`。用 `./deploy.py production images` 核对生产镜像。三个 `build-multiarch.sh` 默认只预览，发布时需加 `--push`。
+
 ## 本地调试
 
 ```sh

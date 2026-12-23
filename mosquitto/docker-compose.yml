@@ -1,6 +1,6 @@
 services:
   mosquitto:
-    image: ${MOSQUITTO_IMAGE:-eclipse-mosquitto:2.0.22-openssl}
+    extends: {file: ../docker-compose.images.yml, service: mosquitto}
     pull_policy: if_not_present
     container_name: mosquitto
     restart: unless-stopped

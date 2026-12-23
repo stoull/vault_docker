@@ -26,7 +26,7 @@
 
 ## 快速开始
 
-主项目请参阅[部署手册](../Deployment%20Manual.md)。在根目录当前模式的环境文件设置 MOSQUITTO_USERNAME 和 MOSQUITTO_PASSWORD。默认用户 admin 的权限由 config/acl.conf 定义。修改用户名时请同时检查 ACL。
+主项目请参阅[部署手册](../Vault部署与调试手册.md)。在根目录当前模式的环境文件设置 MOSQUITTO_USERNAME 和 MOSQUITTO_PASSWORD。默认用户 admin 的权限由 config/acl.conf 定义。修改用户名时请同时检查 ACL。
 
 ```sh
 docker compose up -d mosquitto

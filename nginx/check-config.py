@@ -1,5 +1,7 @@
 """离线检查渲染结果，不启动服务。需要 Python 3 和 envsubst。"""
 from pathlib import Path
+from functools import lru_cache
+import json
 import os
 import re
 import shutil
@@ -9,13 +11,26 @@ import tempfile
 root = Path(__file__).resolve().parent
 
 
+@lru_cache(maxsize=2)
+def nginx_environment(mode):
+    # 使用主项目的实际容器配置。只读公开模板，测试不依赖个人 .env 或 Docker daemon。
+    env = {k: os.environ[k] for k in ("HOME", "PATH", "DOCKER_CONFIG") if k in os.environ}
+    for key in ("SECRET_KEY", "DB_ROOT_PASSWORD", "DB_PASSWORD", "MOSQUITTO_PASSWORD"):
+        env[key] = "offline"
+    if mode == "production":
+        env["NGINX_HOST"] = "ahut.site"
+    overlay = "production" if mode == "production" else "override"
+    raw = subprocess.check_output(
+        ["docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.yml",
+         "-f", f"docker-compose.{overlay}.yml", "config", "--format", "json"],
+        cwd=root.parent, env=env, text=True)
+    return json.loads(raw)["services"]["nginx"]["environment"]
+
+
 def render(mode, out, src=root, **overrides):
-    settings = dict(line.split("=", 1) for line in
-                    (root / f".env.{mode}.example").read_text().splitlines()
-                    if line and not line.startswith("#"))
-    settings.update(overrides)
+    settings = {**nginx_environment(mode), **overrides}
     return subprocess.run(["sh", root / "render.sh", src, out],
-                          env=dict(settings, PATH=os.environ["PATH"], NGINX_ENV=mode),
+                          env=dict(settings, PATH=os.environ["PATH"]),
                           capture_output=True, text=True)
 
 

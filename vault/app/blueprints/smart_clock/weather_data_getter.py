@@ -1,9 +1,14 @@
+import os
 import random
 from datetime import datetime, timezone
 
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
 from weather_api import WeatherAPI
 from weather_location_manager import activate_location, coordinates_changed, sync_locations
-from weather_models import WeatherType, WeatherForecast, WeatherRealtime, City, SunriseSunset
+from weather_models import Base, WeatherType, WeatherForecast, WeatherRealtime, City, SunriseSunset
+from weather_settings import Settings, api_keys, read_locations
 
 
 def weather_type_id_for(session, data):
@@ -104,18 +109,28 @@ def insert_current_weather_data(session, city, current_weather_json):
     session.add(current_weather)
 
 
-def forecast_due(session, city):
+def realtime_age(session, city_id):
+    # 先按主键取该地点最后一条记录，避免按未建索引的 created_at 扫描全部历史。
+    latest = session.query(WeatherRealtime.created_at).filter_by(city_id=city_id).order_by(
+        WeatherRealtime.id.desc()).limit(1).scalar()
+    if latest is None:
+        return None
+    return (datetime.now(timezone.utc) - latest.replace(tzinfo=timezone.utc)).total_seconds()
+
+
+def forecast_due(session, city, forecast_hours=3):
     if city.forecast_pending:
         return True
-    # 每个 UTC 三小时窗口采集一次，错过窗口开头或请求失败时下轮补采。
+    # 每个 UTC 窗口采集一次，错过窗口开头或请求失败时下轮补采。
     now = int(datetime.now(timezone.utc).timestamp())
+    window = forecast_hours * 3600
     return session.query(WeatherForecast.id).filter(
         WeatherForecast.city_id == city.id,
-        WeatherForecast.forecast_dt >= now - now % 10800,
+        WeatherForecast.forecast_dt >= now - now % window,
     ).first() is None
 
 
-def collect(db, cities, active, current_api, forecast_api):
+def collect(db, cities, active, current_api, forecast_api, forecast_hours=3, interval_minutes=5):
     with db.session_scope() as session:
         city_id = sync_locations(session, cities, active)
 
@@ -131,14 +146,14 @@ def collect(db, cities, active, current_api, forecast_api):
         locations = session.query(City).order_by(City.id).with_for_update().all()
         city = next(c for c in locations if c.id == city_id)
         switching = not city.is_active or coordinates_changed(city, item)
-        if switching or not session.query(WeatherRealtime.id).filter(
-            WeatherRealtime.city_id == city_id,
-            WeatherRealtime.dt >= int(datetime.now(timezone.utc).timestamp()) - 180,
-        ).first():
+        # 供应商的 dt 可能滞后，按实际入库时间避免重启或手动触发时重复写入。
+        age = None if switching else realtime_age(session, city_id)
+        if age is None or not 0 <= age < min(180, interval_minutes * 60 - 10):
             insert_current_weather_data(session, city, weather)
             activate_location(session, city, item, weather)
-        due = forecast_due(session, city)
+        due = forecast_due(session, city, forecast_hours)
 
+    print(f"{active} 实时天气已就绪")
     if due:
         forecast = forecast_api.get_forecast(lat, lon, cnt=40)
         if not forecast or not forecast.get("list"):
@@ -146,21 +161,47 @@ def collect(db, cities, active, current_api, forecast_api):
             return 1
         with db.session_scope() as session:
             city = session.query(City).filter_by(id=city_id).with_for_update().one()
-            if city.is_active and not coordinates_changed(city, item) and forecast_due(session, city):
+            if city.is_active and not coordinates_changed(city, item) and forecast_due(session, city, forecast_hours):
                 insert_weather_forecast_data(session, city, forecast)
+        print(f"{active} 预报已就绪")
     return 0
 
 
 def main():
-    import weather_config as config
     from home_db import db_manager
 
-    extra_keys = [key for key in (getattr(config, "API_KEY2", None),
-                                  getattr(config, "API_KEY3", None)) if key]
-    current_api = WeatherAPI(random.choice(extra_keys or [config.API_KEY]))
-    forecast_api = WeatherAPI(random.choice([config.API_KEY, *extra_keys]))
-    return collect(db_manager, config.CITIES, config.ACTIVE_LOCATION, current_api, forecast_api)
+    settings = Settings.from_env(os.environ)
+    if os.getenv("WEATHER_LOCATIONS_FILE"):
+        cities, active = read_locations(os.environ["WEATHER_LOCATIONS_FILE"])
+        keys = api_keys(os.environ)
+    else:
+        # 保留宿主机单次执行及旧 cron 回退入口。
+        import weather_config as config
+        cities, active = config.CITIES, config.ACTIVE_LOCATION
+        keys = [config.API_KEY]
+        keys.extend(key for key in (getattr(config, "API_KEY2", None), getattr(config, "API_KEY3", None)) if key)
+
+    def client(candidates):
+        return WeatherAPI(random.choice(candidates), settings.request_timeout,
+                          settings.max_retries, settings.retry_delay)
+
+    # 专用连接持有会话锁。API 调用期间不占用业务事务，进程退出时由 MariaDB 释放。
+    with db_manager.engine.connect() as conn:
+        if conn.scalar(text("SELECT GET_LOCK(CONCAT('vault.weather.', DATABASE()), 0)")) != 1:
+            print("已有天气任务正在运行，跳过本轮")
+            return 2
+        try:
+            Base.metadata.create_all(db_manager.engine)
+            return collect(db_manager, cities, active, client(keys[1:] or keys), client(keys),
+                           settings.forecast_hours, settings.interval_minutes)
+        finally:
+            conn.execute(text("SELECT RELEASE_LOCK(CONCAT('vault.weather.', DATABASE()))"))
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except SQLAlchemyError as error:
+        raise SystemExit(f"天气数据库操作失败 {type(error).__name__}，请检查连接、授权和旧库地点迁移")
+    except (KeyError, TypeError, ValueError) as error:
+        raise SystemExit(f"天气配置或接口返回数据无效 {type(error).__name__}，请检查地点配置和 API 响应")

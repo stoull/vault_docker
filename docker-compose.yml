@@ -22,6 +22,7 @@ x-database: &database
   DB_DATABASE_HOME_CLIMATE: ${DB_DATABASE_HOME_CLIMATE:?请配置 DB_DATABASE_HOME_CLIMATE}
 
 x-mariadb-image: &mariadb-image ${MARIADB_IMAGE:-mariadb:13.1.2}
+x-app-image: &app-image ${APP_IMAGE:-stoull/vault-app:0.3}
 x-root-password: &root-password ${MARIADB_ROOT_PASSWORD:-${DB_ROOT_PASSWORD:?请配置 DB_ROOT_PASSWORD}}
 x-logs: &mqtt-logs
   type: volume
@@ -107,9 +108,53 @@ services:
       <<: *health
       test: ["CMD-SHELL", 'mosquitto_sub -h 127.0.0.1 -u "$${MOSQUITTO_USERNAME}" -P "$${MOSQUITTO_PASSWORD}" -t "devices/$${MOSQUITTO_USERNAME}/health" -E -W 3 || { echo "请核对 config/passwd、账号密码与 ACL"; exit 1; }']
 
+  weather_getter:
+    <<: *service
+    profiles: [weather]
+    image: *app-image
+    init: true
+    command: ["python", "-u", "app/blueprints/smart_clock/weather_scheduler.py"]
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      DB_HOST: mariadb
+      DB_PORT: "3306"
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_DATABASE_HOME_CLIMATE: ${DB_DATABASE_HOME_CLIMATE}
+      WEATHER_ENABLED: ${WEATHER_ENABLED:-false}
+      WEATHER_LOCATIONS_FILE: /etc/vault-weather/locations.json
+      WEATHER_API_KEY: ${WEATHER_API_KEY:-}
+      WEATHER_API_KEY2: ${WEATHER_API_KEY2:-}
+      WEATHER_API_KEY3: ${WEATHER_API_KEY3:-}
+      WEATHER_INTERVAL_MINUTES: ${WEATHER_INTERVAL_MINUTES:-5}
+      WEATHER_FORECAST_INTERVAL_HOURS: ${WEATHER_FORECAST_INTERVAL_HOURS:-3}
+      WEATHER_REQUEST_TIMEOUT: ${WEATHER_REQUEST_TIMEOUT:-20}
+      WEATHER_JOB_TIMEOUT: ${WEATHER_JOB_TIMEOUT:-180}
+      WEATHER_MAX_RETRIES: ${WEATHER_MAX_RETRIES:-2}
+      WEATHER_RETRY_DELAY: ${WEATHER_RETRY_DELAY:-10}
+      WEATHER_HEALTH_MAX_AGE: ${WEATHER_HEALTH_MAX_AGE:-900}
+    volumes:
+      - type: bind
+        source: ${WEATHER_CONFIG_DIR:-./weather}
+        target: /etc/vault-weather
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "app/blueprints/smart_clock/weather_scheduler.py", "--health"]
+      interval: 60s
+      timeout: 10s
+      start_period: 60s
+      retries: 2
+
   app:
     <<: *service
-    image: ${APP_IMAGE:-stoull/vault-app:0.3}
+    image: *app-image
     ports:
       - "${APP_BIND_IP:-127.0.0.1}:${APP_PORT:-9090}:9090"
     environment:

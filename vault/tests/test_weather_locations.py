@@ -2,6 +2,7 @@
 import sys
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -11,12 +12,15 @@ from sqlalchemy.orm import sessionmaker
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app/blueprints/smart_clock"))
 from weather_data_getter import collect
 from weather_models import Base, City, WeatherForecast, WeatherRealtime, SunriseSunset
+from weather_scheduler import health
+from weather_settings import Settings
 sys.path.pop(0)
 
 
 class WeatherLocationsTest(unittest.TestCase):
     def setUp(self):
         engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
         Base.metadata.create_all(engine)
         self.sessions = sessionmaker(engine, autoflush=False)
         self.session_scope = self.sessions.begin
@@ -71,6 +75,27 @@ class WeatherLocationsTest(unittest.TestCase):
         self.api.get_forecast.return_value = dict(list=[self.weather])
         self.assertEqual(self.fetch("work"), 0)
         self.assertEqual(self.api.get_forecast.call_count, 3)
+
+    def test_health_uses_active_location_and_committed_realtime(self):
+        settings = Settings.from_env({})
+        self.api.get_forecast.return_value = None
+        self.assertEqual(self.fetch("home"), 1)
+        with self.session_scope() as session:
+            self.assertEqual(health(session, settings, self.cities, "home"), 0)
+            self.assertEqual(health(session, settings, self.cities, "work"), 1)
+            self.cities["home"]["lat"] += 1
+            self.assertEqual(health(session, settings, self.cities, "home"), 1)
+            self.cities["home"]["lat"] -= 1
+            session.query(WeatherRealtime).one().created_at = datetime.now(timezone.utc) - timedelta(minutes=16)
+        with self.sessions() as session:
+            self.assertEqual(health(session, settings, self.cities, "home"), 1)
+
+    def test_duplicate_run_with_old_provider_timestamp(self):
+        self.weather["dt"] -= 600
+        self.fetch("home")
+        self.fetch("home")
+        with self.sessions() as session:
+            self.assertEqual(session.query(WeatherRealtime).count(), 1)
 
     def test_coordinates_and_config_removal(self):
         self.fetch("home")

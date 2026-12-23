@@ -10,6 +10,7 @@
 **/*.db
 **/*.sql
 **/weather_config.py
+weather/locations.json
 **/certs
 **/data
 **/logs

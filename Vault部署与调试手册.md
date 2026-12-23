@@ -45,6 +45,7 @@ curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8050/health
 | 修改内容 | 构建文件 | 构建并运行 |
 | --- | --- | --- |
 | Vault 的 Python 代码 | [vault/Dockerfile](vault/Dockerfile) | `docker compose up -d --build --no-deps app` |
+| 天气采集代码，已配置并启用 | 与 Vault 共用镜像 | `docker compose build app && docker compose up -d --no-deps --no-build --pull never weather_getter` |
 | MQTT 客户端的 Swift 代码 | [mqtt_client/Dockerfile](mqtt_client/Dockerfile) | `docker compose up -d --build --no-deps mqtt_client` |
 | Nginx 主配置、入口脚本或 Dockerfile | [nginx/Dockerfile](nginx/Dockerfile) | `docker compose up -d --build --no-deps nginx` |
 
@@ -74,6 +75,23 @@ docker compose ps -a        # 查看健康状态和初始化任务的退出码
 docker compose logs -f app
 docker compose logs -f mqtt_client
 docker compose logs -f nginx
+```
+
+### 单独调试天气采集
+
+按[天气采集](#天气采集)准备密钥和地点。本地数据库和 `db-init` 已就绪后，定时开关保持关闭也可以执行单次测试。该操作会请求真实天气接口并写入当前环境的家庭库，请先核对数据路径。
+
+```sh
+docker compose build app
+./deploy.py local weather-once
+```
+
+单次任务使用刚构建的镜像，执行后删除临时容器。只想离线测试时，在项目根目录执行以下命令，无需密钥或运行中的数据库。
+
+```sh
+docker compose build app
+docker compose run --rm --no-deps -T -v "$PWD/vault/tests:/app/tests:ro" app \
+  python -m unittest discover -s tests -p 'test_weather*.py' -v
 ```
 
 ## 生产部署
@@ -107,6 +125,47 @@ docker compose logs -f nginx
 
 镜像可在根目录环境文件中改为已发布的标签或 `仓库@sha256:摘要`。本地构建不会推送镜像。生产所用的应用程序取决于所选镜像，仓库内新改动需要另行发布才会进入生产镜像。不要用旧的 `build-multiarch.sh` 验证本地构建，它含推送操作。
 
+## 天气采集
+
+`weather_getter` 由独立的 APScheduler 进程调度，和 Vault 共用镜像，不发布宿主机端口。默认关闭，本地和已有生产部署都不会自动接管服务器 cron。启用后直接连接 `mariadb:3306`，不需要宿主机的 Python 虚拟环境、cron 或额外开放数据库端口。
+
+### 从服务器 cron 迁移
+
+**发布镜像仅由镜像维护者执行。** 在有推送权限的构建机上，可从项目根目录执行以下命令。示例使用新标签 `0.4`，请先确认标签可用。命令会推送到 Docker Hub，本地调试和服务器拉取镜像时都无需执行。
+
+```sh
+docker buildx build --platform linux/amd64,linux/arm64 -t stoull/vault-app:0.4 --push ./vault
+```
+
+1. **先准备镜像和数据库。** 保持 `WEATHER_ENABLED=false`。生产环境的旧 `stoull/vault-app:0.3` 不含调度器。用本次代码从 `vault/` 构建并发布一个新的 Docker Hub 标签，把 `.env.production.local` 中的 `APP_IMAGE` 指向该标签。部署目录需包含 `vault/app/blueprints/smart_clock/weather_settings.py` 供预检使用。先执行 `./deploy.py production up` 更新核心服务，核对数据路径和现有业务。空库首次采集自动创建缺少的天气表，旧表不会自动改列或索引。早期未使用地点标识的数据库请先备份，按[旧库迁移说明](vault/app/blueprints/smart_clock/WEATHER.md)处理。
+2. **迁移地点。** 执行 `cp -n weather/locations.example.json weather/locations.json`，把原 `weather_config.py` 的 `ACTIVE_LOCATION` 和 `CITIES` 填入 JSON，保留原地点标识和经纬度。仅放地点信息，使用双引号，末项后不加逗号。默认目录 `./weather` 整体只读挂载，容器用户 UID 1000 需要目录的遍历权限和文件的读权限。需要分别配置两套地点时，通过 `WEATHER_CONFIG_DIR` 指定独立的专用目录，文件名仍为 `locations.json`。
+3. **迁移密钥。** 将原来的 `API_KEY`、`API_KEY2`、`API_KEY3` 分别填入当前环境文件的 `WEATHER_API_KEY`、`WEATHER_API_KEY2`、`WEATHER_API_KEY3`。第一项必填，未使用的备用密钥留空。密钥不要放入 JSON 或提交到 Git。已有环境文件可从 [.env.example](.env.example) 补齐天气配置。
+4. **切换调度。** 用原任务所属账号执行 `crontab -e`，只注释 `*/5 * * * * /home/hut/vault_docker/run_weather_getter_crontab.sh`，等当前任务结束。然后执行 `./deploy.py production weather-once` 验证采集和写入。成功后设置 `WEATHER_ENABLED=true` 并运行下列命令。本地使用 `.env`，命令中的 `production` 换成 `local` 即可。
+
+```sh
+./deploy.py production check
+./deploy.py production up
+./deploy.py production ps
+./deploy.py production logs -f weather_getter
+```
+
+**回退到原 cron** 时先设置 `WEATHER_ENABLED=false`，执行 `./deploy.py production up`，用 `ps` 确认采集容器已停止。核对保留的宿主机 `.env`、`weather_config.py` 和虚拟环境后再恢复原 cron。临时紧急停采可直接执行 `./deploy.py production compose stop weather_getter`。
+
+### 运行与排查
+
+| 环境变量 | 默认值 | 作用 |
+| --- | --- | --- |
+| `WEATHER_INTERVAL_MINUTES` | 5 | 启动后立即执行一次，此后按整分钟触发，如 00、05、10 分。间隔须能整除 60 |
+| `WEATHER_FORECAST_INTERVAL_HOURS` | 3 | 按 UTC 对齐的预报窗口，须能整除 24。首次启用或切换地点后立即补采 |
+| `WEATHER_REQUEST_TIMEOUT`、`WEATHER_JOB_TIMEOUT` | 20、180 | 单次网络请求超时及整轮采集硬超时，单位为秒 |
+| `WEATHER_MAX_RETRIES`、`WEATHER_RETRY_DELAY` | 2、10 | 网络异常、HTTP 408、429 或 5xx 最多额外重试两次，间隔 10 秒。认证失败当轮不重试 |
+| `WEATHER_HEALTH_MAX_AGE` | 900 | 允许的实时数据入库年龄，单位为秒，须大于采集间隔。建议小于 Smart Clock 的 30 分钟查询窗口 |
+
+- 日常切换只需修改 `locations.json` 的 `ACTIVE_LOCATION`。每轮重新读取，实时天气入库成功后才切换，失败时保留原地点。修改密钥、间隔或挂载目录需重新执行 `up`。
+- 调度器限制单实例并合并错过的触发。采集脚本还使用 MariaDB 会话锁防止并发执行。单次命令退出码 0 为成功，1 为采集失败，2 为已有任务进行中，124 为超时。互斥锁不能替代停用旧 cron，两次错开执行仍会消耗 API 配额。
+- `check` 会报告已启用的天气配置错误。`up` 先等待核心服务就绪，再验证采集镜像和容器读权限。未启用或配置错误时跳过并停止已有采集容器。天气 API 故障不会阻塞核心服务。首次就绪需等待健康探测，后续每分钟检查目标地点的实时入库时间，过期或无数据时连续两次探测失败显示 `unhealthy`，采集会按原计划继续。预报失败单独记入日志并在下一轮补采，不影响已提交的实时天气。
+- 要立即查看数据年龄和预报是否待采集，可执行 `./deploy.py production compose exec weather_getter python app/blueprints/smart_clock/weather_scheduler.py --health`。原生 Compose 将天气服务放在 `weather` profile，`WEATHER_ENABLED` 由 `deploy.py` 处理。直接点名启动 `weather_getter` 会显式启用该服务，普通 `docker compose up` 不管理此开关。
+
 ## 升级与切换
 
 - **先备份**数据库、共享文件、Mosquitto 的 `config/passwd`、数据及证书。查看 [MariaDB 备份说明](mariadb/README.md)。默认备份脚本使用固定的三个库名，更名时需同步核对。核实原实例的 MariaDB 版本，避免在切换 Compose 时意外更换数据库版本。
@@ -132,19 +191,20 @@ docker compose logs -f nginx
 
 ## 初始化、权限与健康检查
 
-`./deploy.py local ps` 或 `./deploy.py production ps` 会列出包括一次性任务在内的全部状态。正常结果为五个 `healthy` 和两个 `Exited (0)`。
+`./deploy.py local ps` 或 `./deploy.py production ps` 会列出包括一次性任务在内的全部状态。正常结果为五个核心服务 `healthy` 和两个初始化任务 `Exited (0)`。启用天气采集后另有一个 `healthy`。
 
 | 服务 | 就绪条件 | 失败时先查 |
 | --- | --- | --- |
 | mariadb | TCP 和 InnoDB 均就绪 | `MARIADB_DATA_PATH` 的权限、空间和版本。配置和初始 SQL 只读挂载 |
 | db-init | MariaDB 健康后，通过共享 socket 检查应用账号、授权和三个数据库，成功退出 | 已有密码、账号 Host 和库名。不会重置已有密码 |
+| weather_getter（可选） | MariaDB 健康、db-init 成功，目标地点有近期实时数据 | 环境变量、地点文件权限、数据库结构、API 授权和网络 |
 | storage-init | 建立图片目录和 MQTT 日志卷，验证写权限后退出 | UID 1000 能否进入及写入 `SHARED_DATA_PATH/image`，UID 1100 能否写日志卷 |
 | mosquitto | 使用配置账号通过 MQTT 认证并收到订阅应答 | `passwd`、ACL、证书和 UID 1883 对数据与日志的权限 |
 | app | 两个初始化任务成功，四个 HTTP 健康路由、三个库和图片目录可用 | Flask 蓝图、数据库授权及挂载权限 |
 | mqtt_client | 初始化完成，Broker 健康，订阅与数据库连接可用 | 订阅权限、账号、重复客户端 ID 和 `/app/logs/server.log` |
 | nginx | app 与 mqtt_client 健康后启动，渲染配置、执行 `nginx -t`，探测首页健康路由和 API 代理 | 入口脚本可执行性、证书、模板和上游服务 |
 
-首次空库运行 `init-tables` 会调用当前镜像中的 SQLAlchemy 模型，补齐 Vault、图片、家庭、设备及天气表。图片类型表为空时生成默认分类。三个 MQTT 表由 Swift 建立。已有业务表不会自动修改列或索引，升级旧库时仍应运行相应迁移。恢复备份的实例先恢复数据再核对结构。宿主机天气定时任务须单独准备 [weather_config.py](vault/app/blueprints/smart_clock/WEATHER.md) 和采集环境。该配置不进入构建上下文。
+首次空库运行 `init-tables` 会调用当前镜像中的 SQLAlchemy 模型，补齐 Vault、图片、家庭、设备及天气表。图片类型表为空时生成默认分类。三个 MQTT 表由 Swift 建立。已有业务表不会自动修改列或索引，升级旧库时仍应运行相应迁移。恢复备份的实例先恢复数据再核对结构，最后启用[天气采集](#天气采集)。
 
 Vault 写入 `SHARED_DATA_PATH/image`，Nginx 只读共享目录，旧的静态图片路径 `uploads/image` 保留。初始化只设置新目录和专用日志卷的权限。已有图片目录不可写时，按日志核对宿主机实际目录、容器 UID 映射、ACL、SELinux 或 Docker Desktop 文件共享设置。仅授权必要路径，避免全目录递归改权限。MariaDB 数据默认在 `mariadb/data`，Mosquitto 持久化数据和文件日志在 `mosquitto/data`、`mosquitto/log`。Nginx 和 Swift 日志使用命名卷。Docker 标准输出按每个容器 10 MB × 3 个文件轮转，Broker 文件日志仍需宿主机轮转。
 

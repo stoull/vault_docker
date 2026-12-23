@@ -1,23 +1,8 @@
 """定时采集任务负责同步配置，Web 端只读取已成功启用的地点。"""
-import re
 from math import isclose
 
 from weather_models import City
-
-
-def validate_locations(cities, active):
-    if active not in cities:
-        raise ValueError(f"ACTIVE_LOCATION 未配置在 CITIES 中: {active}")
-    for key, item in cities.items():
-        if not re.fullmatch(r"[a-z0-9_-]{1,100}", key):
-            raise ValueError(f"无效地点标识: {key}")
-        name = item.get("name")
-        if not isinstance(name, str) or not name.strip() or len(name) > 100:
-            raise ValueError(f"{key} 的 name 无效")
-        for field, limit in (("lat", 90), ("lon", 180)):
-            value = item.get(field)
-            if type(value) not in (int, float) or not -limit <= value <= limit:
-                raise ValueError(f"{key} 的 {field} 无效")
+from weather_settings import validate_locations
 
 
 def coordinates_changed(city, item):

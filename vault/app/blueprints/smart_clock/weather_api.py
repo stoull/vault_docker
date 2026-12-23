@@ -1,63 +1,39 @@
-import urllib.request
+from http.client import HTTPException
 import json
+import time
+import urllib.error
 from urllib.parse import urlencode
-from datetime import datetime
+import urllib.request
 
 
 class WeatherAPI:
-    """天气API请求类"""
+    """请求 OpenWeather。日志不包含 URL、密钥或带请求内容的异常信息。"""
 
-    def __init__(self, api_key):
-        """初始化API密钥"""
+    def __init__(self, api_key, timeout=20, max_retries=2, retry_delay=10):
         self.api_key = api_key
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.retry_delay = retry_delay
         self.base_url = "https://api.openweathermap.org/data/2.5"
 
-    # 显示前4位，后4位，其余用*代替
-    def mask_api_key(self):
-        key = self.api_key
-        if len(key) <= 8:
-            return '*' * len(key)
-
-        # 前4位 + * + 后4位
-        return key[:4] + '*' * (len(key) - 8) + key[-4:]
-
     def _request(self, endpoint, params):
-        """
-        通用请求方法
-        : param endpoint: API端点 (如 'weather', 'forecast')
-        :param params: 请求参数字典
-        :return: JSON数据或None
-        """
-        current_datetime = datetime.now()
-        formatted_string = current_datetime.strftime("%Y-%m-%d %H:%M:%S")
-        try:
-            # 添加API密钥到参数
-            params['appid'] = self.api_key
-
-            # 构建完整URL
-            url = f"{self.base_url}/{endpoint}?{urlencode(params)}"
-
-            # 发送请求
-            response = urllib.request.urlopen(url, timeout=120)
-
-            # 读取并解析JSON
-            data = response.read()
-            result = json.loads(data)
-
-            return result
-
-        except urllib.error.HTTPError as e:
-            print(f"{formatted_string}-api_key: {self.mask_api_key} - HTTP错误: {e.code} - {e.reason} ")
-            return None
-        except urllib.error.URLError as e:
-            print(f"{formatted_string}-api_key: {self.mask_api_key} - 网络错误: {e.reason}")
-            return None
-        except json.JSONDecodeError:
-            print(f"{formatted_string}-api_key: {self.mask_api_key} - JSON解析失败")
-            return None
-        except Exception as e:
-            print(f"{formatted_string}-api_key: {self.mask_api_key} - 请求失败: {e} ")
-            return None
+        query = urlencode({**params, "appid": self.api_key})
+        url = f"{self.base_url}/{endpoint}?{query}"
+        for attempt in range(self.max_retries + 1):
+            try:
+                with urllib.request.urlopen(url, timeout=self.timeout) as response:
+                    return json.load(response)
+            except urllib.error.HTTPError as error:
+                error.close()
+                print(f"{endpoint} 请求失败 HTTP {error.code}")
+                if error.code not in (408, 429) and not 500 <= error.code < 600:
+                    return None
+            except (OSError, HTTPException, ValueError) as error:
+                print(f"{endpoint} 请求失败 {type(error).__name__}")
+            if attempt < self.max_retries:
+                print(f"{self.retry_delay} 秒后重试 {attempt + 1}/{self.max_retries}")
+                time.sleep(self.retry_delay)
+        return None
 
     def get_current_weather(self, lat, lon, lang='zh', units='metric'):
         """

@@ -7,6 +7,10 @@ services:
       DATABASE_URL: !reset null
     image: ${COMPOSE_PROJECT_NAME}-app:local
     pull_policy: build
+  # 由 app 构建一次，避免两个并发构建写入同一个标签。
+  weather_getter:
+    image: ${COMPOSE_PROJECT_NAME}-app:local
+    pull_policy: never
   mqtt_client:
     build: ./mqtt_client
     image: ${COMPOSE_PROJECT_NAME}-mqtt-client:local

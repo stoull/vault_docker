@@ -12,6 +12,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_ENV = {"local": ".env", "production": ".env.production.local"}
+WEATHER_SCRIPT = "app/blueprints/smart_clock/weather_scheduler.py"
 
 
 def init_file(path, production):
@@ -29,6 +30,34 @@ def init_file(path, production):
     print(f"已生成 {path}。已有数据库或 passwd 时请改用原密码，随机密码仅适用于新实例。")
     if production:
         print("请填写 NGINX_HOST，准备 Nginx 和 Mosquitto 证书后执行 production check。")
+    print("天气采集默认关闭。启用前请先停旧 cron，配置 WEATHER_API_KEY 和 weather/locations.json。")
+
+
+def check_weather(service, production, once=False):
+    env = service["environment"]
+    enabled = env["WEATHER_ENABLED"].strip().lower()
+    if enabled not in ("true", "false"):
+        raise ValueError("WEATHER_ENABLED 应为 true 或 false")
+    if enabled == "false" and not once:
+        print("天气定时采集已关闭。启用前请停旧 cron，并配置 WEATHER_ENABLED、WEATHER_API_KEY 和 locations.json。")
+        return False
+
+    # 与容器共用不依赖第三方包的校验逻辑，密钥不进入命令行。
+    sys.path.insert(0, str(ROOT / "vault/app/blueprints/smart_clock"))
+    try:
+        from weather_settings import Settings, api_keys, read_locations
+    except ImportError as error:
+        raise ValueError("请同步 vault/app/blueprints/smart_clock/weather_settings.py 到部署目录") from error
+    finally:
+        sys.path.pop(0)
+    config = next(m for m in service["volumes"] if m["target"] == "/etc/vault-weather")
+    Settings.from_env(env)
+    api_keys(env)
+    read_locations(Path(config["source"]) / "locations.json")
+    if production and service["image"].split("@")[0] == "stoull/vault-app:0.3":
+        raise ValueError("请把 APP_IMAGE 更新为已发布且包含 weather_scheduler.py 的新版镜像，0.3 不支持")
+    print("天气配置预检通过。请确认已停用宿主机天气 cron。", flush=True)
+    return True
 
 
 def check(services, production):
@@ -97,7 +126,7 @@ def check(services, production):
             if old and new and old[0] != new[1]:
                 warn(f"已有数据版本 {old[0]}，目标版本 {new[1]}。请先备份并确认版本兼容性。")
         elif not (data / "mysql").is_dir():
-            warn("新库将创建账号和三个数据库。Vault、图片和天气等业务表请在启动成功后执行 init-tables 或导入备份。")
+            warn("新库将创建账号和三个数据库。启用天气采集会自动补齐天气表，其他业务表请执行 init-tables 或导入备份。")
     except PermissionError:
         warn("宿主机用户无权查看 MariaDB 数据目录，请确认镜像与原数据库版本兼容。")
     for legacy in ("nginx/.env", "mqtt_client/.env"):
@@ -172,7 +201,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, help="替换当前模式的环境文件")
     parser.add_argument("mode", choices=DEFAULT_ENV)
-    parser.add_argument("action", choices=["init", "check", "up", "init-tables", "ps", "logs", "down", "compose"])
+    parser.add_argument("action", choices=["init", "check", "up", "init-tables", "weather-once",
+                                           "ps", "logs", "down", "compose"])
     parser.add_argument("args", nargs=argparse.REMAINDER, help="logs 或 compose 的额外参数")
     args = parser.parse_args()
     if args.args and args.action not in ("logs", "compose"):
@@ -193,6 +223,8 @@ def main():
 
     if args.action == "compose":
         return run(*args.args)
+    # 管理命令也应看到已停用或独立启动的采集容器。
+    compose.extend(["--profile", "weather"])
     if args.action == "init-tables":
         script = (ROOT / "deploy/init-tables.py").read_text(encoding="utf-8")
         return subprocess.run(compose + ["exec", "-T", "app", "python", "-"],
@@ -207,18 +239,44 @@ def main():
         print(f"提示：建议 chmod 600 {path}，避免其他用户读取密码。", file=sys.stderr)
     model = json.loads(run("config", "--format", "json", capture=True).stdout)
     print(f"模式 {args.mode}，项目 {model['name']}，环境文件 {path}", flush=True)
-    check(model["services"], production)
+    core = model["services"]
+    weather = core.pop("weather_getter")
+    if args.action != "weather-once":
+        check(core, production)
+    try:
+        enabled = check_weather(weather, production, once=args.action == "weather-once")
+    except ValueError as error:
+        if args.action != "up":
+            sys.exit(f"天气配置错误：{error}")
+        print(f"提示：跳过天气采集，其他服务继续启动。{error}", file=sys.stderr)
+        enabled = False
+
+    single = ["run", "--rm", "-T", "--no-deps", "--pull", "never",
+              "weather_getter", "python", "-u", WEATHER_SCRIPT]
+    if args.action == "weather-once":
+        return run(*single, "--once")
     if args.action == "up":
         if production:
-            run("pull")
+            run("pull", *core)
         try:
             options = ["--no-build", "--pull", "never"] if production else ["--build"]
-            run("up", "-d", "--wait", "--wait-timeout", "240", *options)
+            run("up", "-d", "--wait", "--wait-timeout", "240", *options, *core)
         except subprocess.CalledProcessError:
             print(f"启动未完成，请运行 ./deploy.py {args.mode} logs 检查失败的服务。"
                   "storage-init 失败时，请检查图片目录 UID 1000 和日志卷 UID 1100 的写入权限。"
                   "db-init 失败时，请核对已有数据库密码与授权。", file=sys.stderr)
             raise
+        else:
+            # 天气接口不可用时，核心服务仍可完成部署。复用刚构建或拉取的 app 镜像。
+            if enabled:
+                try:
+                    run(*single, "--check")
+                    run("up", "-d", "--no-build", "--pull", "never", "--no-deps", "weather_getter")
+                except subprocess.CalledProcessError:
+                    print("提示：天气服务未能启动，请核对 APP_IMAGE、地点文件的容器读权限和日志。", file=sys.stderr)
+                    enabled = False
+            if not enabled:
+                run("stop", "weather_getter")
         finally:
             run("ps", "-a")
 

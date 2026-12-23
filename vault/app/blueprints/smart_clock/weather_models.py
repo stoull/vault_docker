@@ -1,10 +1,22 @@
-from sqlalchemy import Boolean, Column, Integer,BigInteger, Float, String, DateTime, ForeignKey, Text, Index, Numeric
-from sqlalchemy.orm import declarative_base, relationship
-from sqlalchemy.orm import relationship, sessionmaker
 from datetime import datetime, timezone
+
+from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Double, Float, ForeignKey,
+                        Index, Integer, Numeric, String, cast)
+from sqlalchemy.orm import declarative_base, relationship
+from sqlalchemy.types import TypeDecorator
 
 # 创建基类
 Base = declarative_base()
+
+
+class Coordinate(TypeDecorator):
+    """保留原 FLOAT 列，查询时避免 MariaDB 文本协议截成六位有效数字。"""
+    impl = Float
+    cache_ok = True
+
+    def column_expression(self, column):
+        return cast(column, Double)
+
 
 class SunriseSunset(Base):
     """城市日出日落信息表 - 只由实时天气数据接口填充"""
@@ -47,11 +59,12 @@ class City(Base):
     owm_city_name = Column(String(100))
     is_active = Column(Boolean, nullable=False, server_default="0")
     forecast_pending = Column(Boolean, nullable=False, server_default="0")
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc),
+                        onupdate=lambda: datetime.now(timezone.utc))
     name = Column(String(100), nullable=False, comment='城市名称')
     country = Column(String(10), comment='国家代码')
-    latitude = Column(Float, comment='纬度')
-    longitude = Column(Float, comment='经度')
+    latitude = Column(Coordinate, comment='纬度')
+    longitude = Column(Coordinate, comment='经度')
     population = Column(Integer, comment='人口')
     timezone = Column(Integer, comment='时区偏移(秒)')
 

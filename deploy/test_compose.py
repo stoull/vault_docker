@@ -92,6 +92,40 @@ class ComposeTest(unittest.TestCase):
         self.update(DB_PORT=9090)
         self.assertIn("重复发布", self.run_cli("local", "check", success=False).stderr)
 
+    def test_weather_profile_and_preflight(self):
+        self.assertNotIn("weather_getter", self.model("local"))
+        for mode in ("local", "production"):
+            rendered = self.run_cli(mode, "compose", "--profile", "weather", "config", "--format", "json")
+            services = json.loads(rendered.stdout)["services"]
+            weather = services["weather_getter"]
+            self.assertEqual(weather["image"], services["app"]["image"])
+            self.assertNotIn("build", weather)
+            self.assertFalse(weather.get("ports"))
+            self.assertEqual(weather["environment"]["DB_PORT"], "3306")
+            self.assertNotIn("MARIADB_ROOT_PASSWORD", weather["environment"])
+            self.assertNotIn("WEATHER_API_KEY", services["app"]["environment"])
+            self.assertEqual(weather["depends_on"]["db-init"]["condition"], "service_completed_successfully")
+            self.assertEqual(weather["depends_on"]["mariadb"]["condition"], "service_healthy")
+            self.assertEqual(len(weather["depends_on"]), 2)
+            self.assertIn("--health", weather["healthcheck"]["test"])
+            self.assertTrue(weather["volumes"][0]["read_only"])
+            self.assertFalse(weather["volumes"][0]["bind"]["create_host_path"])
+
+        self.update(WEATHER_ENABLED="true", WEATHER_CONFIG_DIR=self.base / "weather")
+        self.assertIn("WEATHER_API_KEY", self.run_cli("local", "check", success=False).stderr)
+        self.update(WEATHER_API_KEY="offline-test-key")
+        self.assertIn("locations.json", self.run_cli("local", "check", success=False).stderr)
+        (self.base / "weather").mkdir()
+        path = self.base / "weather/locations.json"
+        path.write_text('{"ACTIVE_LOCATION":"test","CITIES":{}}')
+        self.assertIn("ACTIVE_LOCATION", self.run_cli("local", "check", success=False).stderr)
+        path.write_bytes((ROOT / "weather/locations.example.json").read_bytes())
+        result = self.run_cli("local", "check")
+        self.assertNotIn("offline-test-key", result.stdout + result.stderr)
+        self.assertIn("APP_IMAGE", self.run_cli("production", "weather-once", success=False).stderr)
+        self.update(WEATHER_INTERVAL_MINUTES=7)
+        self.assertIn("WEATHER_INTERVAL_MINUTES", self.run_cli("local", "check", success=False).stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

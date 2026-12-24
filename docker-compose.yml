@@ -163,6 +163,7 @@ services:
       APP_ENV: development
       CONFIG_CLASS: config.DevelopmentConfig
       SECRET_KEY: ${SECRET_KEY:?请配置随机 SECRET_KEY}
+      IMAGE_SERVICE_AUTH_CODE: ${IMAGE_SERVICE_AUTH_CODE:-}
       ENABLE_FEATURE_X: "${ENABLE_FEATURE_X:-true}"
       REDIS_URL: ${REDIS_URL:-redis://localhost:6379/0}
       DB_HOST: mariadb

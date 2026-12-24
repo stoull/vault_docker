@@ -2,6 +2,10 @@
 
 完整流程见 [Vault 部署与调试手册](Vault部署与调试手册.md)。Compose 配置集中在项目根目录，参考 [.env.example](.env.example)。已有实例先核对凭据、数据库版本和端口绑定。
 
+发布新版请看[镜像构建与服务器升级手册](镜像构建与服务器升级手册.md)，其中包括 Docker Hub 推送、旧库迁移、服务验收与回滚步骤。
+
+旧版升级前请[生成新的图片分类授权码](Vault部署与调试手册.md#图片分类授权码)并同步客户端。新实例的 `./deploy.py production init` 会自动生成 `IMAGE_SERVICE_AUTH_CODE`。
+
 可选服务 `weather_getter` 复用 Vault 镜像，默认关闭。启用前请按[天气采集](Vault部署与调试手册.md#天气采集)迁移密钥和地点，停用原有宿主机 cron。
 
 [镜像版本管理](Vault部署与调试手册.md#镜像版本管理)使用根目录环境文件中的 `VAULT_APP_TAG` 和 `MQTT_CLIENT_TAG`。用 `./deploy.py production images` 核对生产镜像。三个 `build-multiarch.sh` 默认只预览，发布时需加 `--push`。

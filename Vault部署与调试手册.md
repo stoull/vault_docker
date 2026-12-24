@@ -9,6 +9,8 @@
 
 **已有部署先看[升级与切换](#升级与切换)**。两种模式默认沿用当前目录的 Compose 项目名和宿主机数据目录。切换环境文件不会隔离数据库。
 
+从本地构建到生产升级的完整步骤见[镜像构建与服务器升级手册](镜像构建与服务器升级手册.md)，包括多地点天气迁移判断、停写备份和版本回退。
+
 ## 环境文件
 
 Docker 部署只需根目录的一份环境文件。两种模式共用 [.env.example](.env.example)，`init` 会生成独立凭据，生产模式还会清空 `NGINX_HOST` 提醒填写域名。已有实例沿用原凭据，不要把示例文件直接覆盖到已有配置。
@@ -24,6 +26,28 @@ Docker 部署只需根目录的一份环境文件。两种模式共用 [.env.exa
 - 各子目录的 `.env` 不参与主 Compose。Nginx 的域名、端口、证书和 Mosquitto 账号都在根目录配置。Nginx 离线测试直接解析主 Compose 和公开模板，不加载本机凭据。
 - Vault 直接运行时，`APP_ENV=production` 选择生产配置，显式指定的 `CONFIG_CLASS` 优先。Swift 独立入口接受 `MQTT_ENV_FILE` 指定路径，按字面量读取每行的 `KEY=value`，不执行命令或展开变量。直接用 `swift run` 则只读取进程环境。
 - 保留的宿主机天气 cron 默认从根目录 `.env` 读取采集参数及应用数据库凭据，可用 `DEPLOY_ENV_FILE` 指定其他路径。MariaDB 备份和跨机器同步继续使用独立的 `DB_PASSWORD_FILE`，其中包含备份与 SSH 专用配置。
+
+## 图片分类授权码
+
+`IMAGE_SERVICE_AUTH_CODE` 只在运行时传给 `app`。本地和生产请使用不同的随机值，勿复用 `SECRET_KEY`、数据库密码或旧版源码中的值。新实例执行 `./deploy.py local init` 或 `./deploy.py production init` 时会自动生成。生产预检和新版 Flask 生产启动会拒绝空值。本地缺少配置时会提示，四个受保护的接口拒绝请求，健康检查不受影响。
+
+**从旧版本升级时，先在服务器生成新码。** 下例只向现有文件追加一项，保留原有数据库和 MQTT 密码，不打印新码。本机操作时把文件名改为 `.env`。若已有同名配置，脚本会退出。需要轮换或补空值时，先在私有编辑器中移除旧的这一行，再执行。
+
+```bash
+chmod 600 .env.production.local
+python3 - <<'PY'
+import re, secrets
+with open(".env.production.local", "r+", encoding="utf-8") as f:
+    if re.search(r"(?m)^\s*(?:export\s+)?IMAGE_SERVICE_AUTH_CODE\s*=", f.read()):
+        raise SystemExit("已存在 IMAGE_SERVICE_AUTH_CODE，未修改。")
+    f.write("\nIMAGE_SERVICE_AUTH_CODE=" + secrets.token_hex(32) + "\n")
+PY
+```
+
+1. 通过安全渠道把新码交给可信客户端，安排与服务器同时切换。不要嵌入公开网页、浏览器脚本、镜像或 Git。具有 Docker 管理权限的人可以读取运行时配置，请勿分享完整的 `docker inspect` 或 `docker compose config` 输出。
+2. 首次修复必须更新 Vault 镜像。旧镜像（包括 `stoull/vault-app:0.3`）不会读取这个变量。按[发布与升级步骤](镜像构建与服务器升级手册.md)切换镜像。后续仅换码时，更新环境文件后执行 `./deploy.py production check` 和 `./deploy.py production up`，让 Compose 重建应用容器。单独 `restart` 不会刷新容器环境变量。
+3. 客户端通过 HTTPS 发送 `Authorization: Bearer <新授权码>`。适用于 `GET /image/types`、`POST /image/types`、`PUT /image/types/<id>` 和 `DELETE /image/types/<id>`。仍兼容旧版 `AuthenticationCode` 参数，传入 Authorization 请求头时优先验证该请求头。避免把新码放进 URL，浏览器历史和其他代理可能保留它。
+4. 用新码请求分类列表，预期 HTTP 200。省略或使用错误授权码，预期 HTTP 400 和原有的 `E3000`。确认所有实例和客户端均完成切换。旧码已存在于早期提交和镜像中，应永久停用。
 
 ## 镜像版本管理
 

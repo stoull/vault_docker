@@ -1,6 +1,7 @@
 from flask import send_from_directory, current_app, Blueprint, request, jsonify
 from werkzeug.utils import secure_filename
 import os
+import secrets
 import uuid
 from sqlalchemy import func, or_
 from PIL import Image as PILImage
@@ -9,6 +10,7 @@ from .image_db import db_manager, Image, ImageType
 from .image_db_helper import ImageDBHelper
 from .image_db_utils import allowed_file, calculate_fileobject_md5
 from ...utils import get_value_from_request_params, request_params
+from ...utils.request_utils import get_request_parameters
 from ...response import (
     ApiResponse,
     register_global_error_handlers,
@@ -504,17 +506,29 @@ def get_stats():
         return jsonify({'error': 'Failed to get stats', 'message': str(e)}), 500
 
 
+def _require_image_auth():
+    """优先使用 Bearer 请求头，兼容旧客户端的 AuthenticationCode 参数。"""
+    expected = current_app.config.get("IMAGE_SERVICE_AUTH_CODE")
+    header = request.headers.get("Authorization")
+    if header is not None:
+        scheme, _, token = header.partition(" ")
+        supplied = token if scheme.lower() == "bearer" else None
+    else:
+        params = get_request_parameters(request)
+        supplied = params.get("AuthenticationCode") if isinstance(params, dict) else None
+
+    if (not isinstance(expected, str) or not expected.strip()
+            or not isinstance(supplied, str)
+            or not secrets.compare_digest(supplied.encode("utf-8", "surrogatepass"), expected.encode("utf-8"))):
+        raise ValidationException(message="获取AuthenticationCode失败", error_code=ErrorCodes.PERMISSION_DENIED)
+
+
 # 获取图片类型列表
 @image_bp.route('/types', methods=['GET'])
 def get_image_types():
     """获取所有图片类型"""
 
-    # 获取授权码
-    auth_code, error = get_value_from_request_params(request, 'AuthenticationCode')
-    if error:
-        raise ValidationException(message="获取AuthenticationCode失败", error_code=ErrorCodes.PERMISSION_DENIED)
-    if auth_code != current_app.config.get('IMAGE_SERVICE_AUTH_CODE'):
-        raise ValidationException(message="获取AuthenticationCode失败", error_code=ErrorCodes.PERMISSION_DENIED)
+    _require_image_auth()
     with db_manager.session_scope() as session:
         image_types = session.query(ImageType).all()
     types_list = [{
@@ -528,16 +542,10 @@ def get_image_types():
 @image_bp.route('/types', methods=['POST'])
 def create_image_types():
     """创建新的图片类型"""
-    # 获取授权码
-    auth_code, error = get_value_from_request_params(request, 'AuthenticationCode')
-    if error:
-        raise ValidationException(message="获取AuthenticationCode失败", error_code=ErrorCodes.PERMISSION_DENIED)
-    if auth_code != current_app.config.get('IMAGE_SERVICE_AUTH_CODE'):
-        raise ValidationException(message="获取AuthenticationCode失败", error_code=ErrorCodes.PERMISSION_DENIED)
-
+    _require_image_auth()
 
     type_id, error1 = get_value_from_request_params(request, 'type_id')
-    if error:
+    if error1:
         raise ValidationException(message="type_id参数没有传", error_code=ErrorCodes.MISSING_PARAMETER)
 
     type_name, error2 = get_value_from_request_params(request, 'type_name')
@@ -607,21 +615,17 @@ def check_special_characters(input_string):
 # 更新 type
 @image_bp.route('/types/<int:type_id>', methods=['PUT'])
 def update_image_type(type_id):
-    # 获取授权码
-    auth_code, error = get_value_from_request_params(request, 'AuthenticationCode')
-    if error:
-        raise ValidationException(message="获取AuthenticationCode失败", error_code=ErrorCodes.PERMISSION_DENIED)
-    if auth_code != current_app.config.get('IMAGE_SERVICE_AUTH_CODE'):
-        raise ValidationException(message="获取AuthenticationCode失败", error_code=ErrorCodes.PERMISSION_DENIED)
+    _require_image_auth()
 
     type_name, error2 = get_value_from_request_params(request, 'type_name')
+    if error2:
+        raise ValidationException(message="没有传type_name参数，只支持修改type_name及tags", error_code=ErrorCodes.MISSING_PARAMETER)
+
     # 检查type_name是否含有特殊字符，符合用来命名目录以文件夹的要求
     if check_special_characters(type_name):
         raise ValidationException(message="type_name参数不能含有特殊字符，并且不能多于50个字符", error_code=ErrorCodes.INVALID_PARAMETER)
 
     description = request_params(request, 'description')
-    if error2:
-        raise ValidationException(message="没有传type_name参数，只支持修改type_name及tags", error_code=ErrorCodes.MISSING_PARAMETER)
 
     with db_manager.session_scope() as session:
         image_type = session.query(ImageType).filter_by(type_id=type_id).first()
@@ -630,29 +634,24 @@ def update_image_type(type_id):
             raise ResourceNotFoundException(resource_type=msg, resource_id=ErrorCodes.RESOURCE_NOT_FOUND)
 
         related_images_count = session.query(Image).filter(Image.type_id == image_type.type_id).count()
-    if related_images_count > 0:
-        raise BusinessRuleException(message="无法更新该图片类型，存在关联的图片，因安全的问题请联系管理员处理关联的图片-只支持修改type_name及tags", error_code=ErrorCodes.BUSINESS_RULE_VIOLATION)
+        if related_images_count > 0:
+            raise BusinessRuleException(message="无法更新该图片类型，存在关联的图片，因安全的问题请联系管理员处理关联的图片-只支持修改type_name及tags", error_code=ErrorCodes.BUSINESS_RULE_VIOLATION)
 
-    # 删除原有目录并创建新目录
-    old_directory = os.path.join(current_app.config['IMAGE_UPLOAD_FOLDER'], f"{image_type.type_id}_{image_type.type_name}")
-    new_directory = os.path.join(current_app.config['IMAGE_UPLOAD_FOLDER'], f"{image_type.type_id}_{type_name}")
-    try:
-        if os.path.exists(old_directory):
-            os.rename(old_directory, new_directory) # 重命名目录
-        else:
-            os.makedirs(new_directory, exist_ok=True)
-    except Exception as e:
-        current_app.logger.error(f"Failed to rename/create directory: {e}")
-        raise BusinessRuleException(message="更新图片类型失败，无法重命名目录", error_code=ErrorCodes.BUSINESS_RULE_VIOLATION)
+        # 在同一个会话内校验并更新分类，退出时由 session_scope 提交。
+        old_directory = os.path.join(current_app.config['IMAGE_UPLOAD_FOLDER'], f"{image_type.type_id}_{image_type.type_name}")
+        new_directory = os.path.join(current_app.config['IMAGE_UPLOAD_FOLDER'], f"{image_type.type_id}_{type_name}")
+        try:
+            if os.path.exists(old_directory):
+                os.rename(old_directory, new_directory) # 重命名目录
+            else:
+                os.makedirs(new_directory, exist_ok=True)
+        except Exception as e:
+            current_app.logger.error(f"Failed to rename/create directory: {e}")
+            raise BusinessRuleException(message="更新图片类型失败，无法重命名目录", error_code=ErrorCodes.BUSINESS_RULE_VIOLATION)
 
-    # 更新允许的字段
-    if type_name:
         image_type.type_name = type_name
-    if description:
-        image_type.description = description
-
-    session.commit()
-    session.refresh(image_type)
+        if description:
+            image_type.description = description
 
     return ApiResponse.success(data={
         'type_id': image_type.type_id,
@@ -663,12 +662,7 @@ def update_image_type(type_id):
 # 删除 type
 @image_bp.route('/types/<int:type_id>', methods=['DELETE'])
 def delete_image_type(type_id):
-    # 获取授权码
-    auth_code, error = get_value_from_request_params(request, 'AuthenticationCode')
-    if error:
-        raise ValidationException(message="获取AuthenticationCode失败", error_code=ErrorCodes.PERMISSION_DENIED)
-    if auth_code != current_app.config.get('IMAGE_SERVICE_AUTH_CODE'):
-        raise ValidationException(message="获取AuthenticationCode失败", error_code=ErrorCodes.PERMISSION_DENIED)
+    _require_image_auth()
 
     with db_manager.session_scope() as session:
         image_type = session.query(ImageType).filter_by(type_id=type_id).first()

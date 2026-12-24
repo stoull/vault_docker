@@ -1,4 +1,3 @@
-from loguru import logger
 import os
 from urllib.parse import quote
 
@@ -10,10 +9,6 @@ def env_bool(name: str, default: bool = False):
 
 
 class BaseConfig:
-    # logger.info("所有环境变量名:")
-    # for key, value in os.environ.items():
-    #     logger.info(f"{key}={value}")
-
     SECRET_KEY = os.getenv("SECRET_KEY", "dev-insecure-key")
     JSON_SORT_KEYS = False
     # 数据库 / 其他外部服务（默认 None 或开发兜底）
@@ -44,8 +39,8 @@ class BaseConfig:
     MAX_CONTENT_LENGTH = 16 * 1024 * 1024  # 限制上传文件大小为 16MB
     ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'}
 
-    # 权限配置
-    IMAGE_SERVICE_AUTH_CODE = "HappyImage2024!"
+    # 只在运行时注入，未配置时图片分类接口拒绝鉴权。
+    IMAGE_SERVICE_AUTH_CODE = os.getenv("IMAGE_SERVICE_AUTH_CODE", "")
     # 图片服务配置
     IMAGE_URL_PREFIX = '/image'
     THUMBNAIL_SIZE = (300, 300)
@@ -74,3 +69,5 @@ class ProductionConfig(BaseConfig):
             raise RuntimeError("DATABASE_URL or DB_* is required in production")
         if not os.getenv("SECRET_KEY") or os.getenv("SECRET_KEY") == "dev-insecure-key":
             raise RuntimeError("SECRET_KEY must be set securely in production")
+        if not os.getenv("IMAGE_SERVICE_AUTH_CODE", "").strip():
+            raise RuntimeError("IMAGE_SERVICE_AUTH_CODE must be set in production")

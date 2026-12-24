@@ -14,7 +14,7 @@ def register_global_error_handlers(app):
         """处理自定义API异常"""
         logger.warning(f"API异常: {e.error_code} - {e.message}", extra={
             'error_code': e.error_code,
-            'url': request.url,
+            'url': request.base_url,
             'method': request.method,
             'user_agent': request.headers.get('User-Agent'),
             'ip': request.remote_addr

@@ -19,6 +19,8 @@ max_requests_jitter = 50
 
 # Logging
 accesslog = '-'
+# 旧客户端可能在查询参数中传递授权码。只记录路径，省略查询串和 Referer。
+access_log_format = '%(h)s %(l)s %(u)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s "%(a)s"'
 errorlog = '-'
 loglevel = 'info'
 

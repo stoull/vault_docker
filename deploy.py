@@ -18,7 +18,7 @@ LEGACY_APP_IMAGE = "stoull/vault-app:0.3"
 
 def init_file(path, production):
     template = (ROOT / ".env.example").read_text(encoding="utf-8")
-    for key in ("SECRET_KEY", "DB_ROOT_PASSWORD", "DB_PASSWORD", "MOSQUITTO_PASSWORD"):
+    for key in ("SECRET_KEY", "IMAGE_SERVICE_AUTH_CODE", "DB_ROOT_PASSWORD", "DB_PASSWORD", "MOSQUITTO_PASSWORD"):
         template = template.replace(f"\n{key}=\n", f"\n{key}={secrets.token_hex(32)}\n")
     if production:
         template = template.replace("NGINX_HOST=localhost", "NGINX_HOST=")
@@ -29,6 +29,7 @@ def init_file(path, production):
     with os.fdopen(fd, "w", encoding="utf-8") as out:
         out.write(template)
     print(f"已生成 {path}。已有数据库或 passwd 时请改用原密码，随机密码仅适用于新实例。")
+    print("已生成独立的 IMAGE_SERVICE_AUTH_CODE，请通过安全渠道同步给图片分类客户端。")
     if production:
         print("请填写 NGINX_HOST，准备 Nginx 和 Mosquitto 证书后执行 production check。")
     print("天气采集默认关闭。启用前请先停旧 cron，配置 WEATHER_API_KEY 和 weather/locations.json。")
@@ -139,6 +140,14 @@ def check(services, production):
     broker = services["mosquitto"]["environment"]
     client = services["mqtt_client"]["environment"]
     nginx = services["nginx"]["environment"]
+    if not app.get("IMAGE_SERVICE_AUTH_CODE", "").strip():
+        message = "请在环境文件中设置独立的 IMAGE_SERVICE_AUTH_CODE，并同步更新图片分类客户端。"
+        if production:
+            errors.append(message)
+        else:
+            warn(message + "未配置时，受保护的图片分类接口将拒绝请求。")
+    if production and services["app"]["image"].split("@")[0] == LEGACY_APP_IMAGE:
+        warn("Vault 0.3 不读取 IMAGE_SERVICE_AUTH_CODE。请发布并切换到支持运行时授权码的新镜像。")
     for key, value in {**db, **broker, "SECRET_KEY": app["SECRET_KEY"],
                        "MQTT_PASSWORD": client["MQTT_PASSWORD"]}.items():
         if key.endswith(("PASSWORD", "SECRET_KEY")) and (

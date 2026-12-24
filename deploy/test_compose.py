@@ -146,6 +146,23 @@ class ComposeTest(unittest.TestCase):
         self.env_file.unlink()
         self.assertIn("init", self.run_cli("local", "up", success=False).stderr)
 
+    def test_image_auth_is_runtime_only(self):
+        key = "IMAGE_SERVICE_AUTH_CODE"
+        local = self.model("local")["app"]["environment"]
+        code = local[key]
+        self.assertRegex(code, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(code, local["SECRET_KEY"])
+        for mode in ("local", "production"):
+            model = json.loads(self.run_cli(mode, "compose", "--profile", "weather",
+                                            "config", "--format", "json").stdout)
+            self.assertEqual(model["services"]["app"]["environment"].pop(key), code)
+            self.assertNotIn(code, json.dumps(model))
+            self.assertNotIn(code, self.run_cli(mode, "images").stdout)
+        self.assertNotIn(code, self.preview("vault"))
+        self.update(IMAGE_SERVICE_AUTH_CODE="")
+        self.assertIn(key, self.run_cli("local", "check").stderr)
+        self.assertIn(key, self.run_cli("production", "check", success=False).stderr)
+
     def test_modes_and_dependencies(self):
         self.update(DB_PORT=23306, MQTT_PORT=31883, NGINX_PORT=18080)
         local = self.model("local")

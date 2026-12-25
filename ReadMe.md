@@ -32,6 +32,8 @@
 
 生产拉取 Docker Hub 镜像。切换模式时不要让两套数据库容器共用同一个数据目录。详见 [Nginx 模板维护](nginx/ReadMe.md)、[数据库初始化与备份](mariadb/README.md) 和 [MQTT 账号](mosquitto/README.md)。
 
+**生产入口默认双栈，容器间继续走 IPv4。** 未设置 `NGINX_BIND_IP`、`MQTTS_BIND_IP` 时，Docker 默认同时发布 Nginx 和 MQTT TLS/WSS 的 IPv4、IPv6 端口。显式设置 `0.0.0.0` 则该组仅发布 IPv4。升级前核对 IPv6 防火墙，外网验证通过后再加 AAAA 记录。详见[生产入口双栈](Vault部署与调试手册.md#生产入口双栈)。
+
 ---
 
 ## 历史笔记

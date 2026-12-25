@@ -5,7 +5,7 @@
 | 模式 | 默认配置 | 应用镜像 | 对外访问 |
 | --- | --- | --- | --- |
 | `local` | `.env` | 构建 `vault/`、`mqtt_client/`、`nginx/` 中的 Dockerfile | 默认全部绑定 127.0.0.1，Nginx 提供 HTTP |
-| `production` | `.env.production.local` | 从 Docker Hub 拉取，禁止本地构建 | Nginx 提供 HTTP 与 HTTPS，MQTT 开启 TLS |
+| `production` | `.env.production.local` | 从 Docker Hub 拉取，禁止本地构建 | Nginx 和 MQTT TLS/WSS 默认[双栈发布](#生产入口双栈) |
 
 **已有部署先看[升级与切换](#升级与切换)**。两种模式默认沿用当前目录的 Compose 项目名和宿主机数据目录。切换环境文件不会隔离数据库。
 
@@ -207,6 +207,64 @@ docker compose run --rm --no-deps -T -v "$PWD/vault/tests:/app/tests:ro" app \
 
 镜像可在根目录环境文件中改为已发布的标签或 `仓库@sha256:摘要`。本地构建不会推送镜像。生产所用的应用程序取决于所选镜像，仓库内新改动需要另行发布才会进入生产镜像。发布步骤见[镜像版本管理](#镜像版本管理)。
 
+## 生产入口双栈
+
+**升级前先核对 IPv6 安全组和防火墙。** 旧版未指定绑定地址时只发布 IPv4。新版在同样配置下会向 Docker 请求默认的 IPv4 和 IPv6 端口映射。即使尚未添加 AAAA 记录，也可能有人直接通过 IPv6 地址访问。仅放行实际使用的[宿主机端口](#宿主机端口)。
+
+宿主机需要公网 IPv6 地址、可用路由和入站策略。Docker 通过默认开启的 `userland-proxy` 将 IPv6 连接转给 IPv4 容器，详见 [Docker 端口发布](https://docs.docker.com/engine/network/port-publishing/)。`app-network` 保持 IPv4，应用、数据库、明文 MQTT 和健康检查仍用原地址。代理转发时容器日志中的来源可能是网桥地址，依赖客户端 IP 的访问控制或限流需实测。
+
+### 设置和部署
+
+在 `.env.production.local` 中分别配置两组入口。已导出的同名环境变量优先。原本只允许指定地址访问的实例，请保留其绑定限制。
+
+| 绑定值 | 生产环境行为 |
+| --- | --- |
+| 不设置或留空 | 使用 Docker 默认绑定，通常同时发布在 `0.0.0.0` 和 `[::]` |
+| `0.0.0.0` | 仅全部 IPv4 接口 |
+| `127.0.0.1` 或指定的 IPv4 地址 | 仅该地址 |
+
+```dotenv
+# 使用 Docker 默认双栈，两个变量也可以直接省略
+NGINX_BIND_IP=
+MQTTS_BIND_IP=
+```
+
+首次安装按[生产部署](#生产部署)执行。已有实例若只更新入口映射且当前镜像已在本机，可在维护窗口执行以下命令。重建入口会短暂中断连接，确认 MQTT 设备和订阅端已重连。
+
+```sh
+./deploy.py production check &&
+./deploy.py production compose up -d --no-deps --no-build --pull never --wait nginx mosquitto &&
+./deploy.py production ps
+```
+
+`check` 只展示预期配置。检查 `ps` 中公网端口是否同时出现 `0.0.0.0` 和 `[::]`，明文 MQTT 仍应只绑定本机。只有 IPv4 时，核对绑定变量、宿主机 IPv6、Docker 的默认绑定地址和 `userland-proxy` 设置。修改端口后需用 `up` 应用，单独 `restart` 不会更新映射。
+
+### 从外网验证
+
+先保留原有 A 记录。以下示例使用默认端口，请替换证书域名和服务器 IPv6 地址。在具备 IPv6 连通性的外部设备上用 `--resolve` 指定地址，保留域名、SNI 和证书校验。
+
+```sh
+HOST=example.com
+V6=2001:db8::10
+curl --noproxy '*' -6fsS --max-time 10 --resolve "${HOST}:80:[$V6]" "http://$HOST/health"
+for endpoint in 443/api/health 8000/health-nginx 8010/health 8050/health-nginx 9000/image/health; do
+  curl --noproxy '*' -6fsS --max-time 10 --resolve "${HOST}:${endpoint%%/*}:[$V6]" "https://${HOST}:$endpoint" || break
+done
+curl --noproxy '*' -4fsS --max-time 10 "https://$HOST/api/health"
+```
+
+MQTT 使用证书覆盖的 Broker 域名和相应 CA 文件。以下命令仅验证两个 TLS 入口。再用测试设备或客户端分别通过 MQTT TLS 和 WSS 登录、订阅并收发测试消息。发布 AAAA 前可在测试设备上临时把 Broker 域名解析到目标 IPv6。
+
+```sh
+BROKER=mqtt.example.com
+for port in 8883 9011; do
+  openssl s_client -brief -connect "[$V6]:$port" -servername "$BROKER" \
+    -verify_hostname "$BROKER" -verify_return_error -CAfile ./ca.crt </dev/null || break
+done
+```
+
+同一域名下所有在用端口验证通过后再添加对应 AAAA 记录。去掉临时解析后用 `curl -4`、`curl -6` 和 MQTT 客户端复测。回退时先撤销新增的 AAAA 记录，等待 DNS 缓存过期后恢复原来的指定绑定地址。旧版未配置地址的入口需显式填 `0.0.0.0`，再重新执行上面的部署命令。
+
 ## 天气采集
 
 `weather_getter` 由独立的 APScheduler 进程调度，和 Vault 共用镜像，不发布宿主机端口。默认关闭，本地和已有生产部署都不会自动接管服务器 cron。启用后直接连接 `mariadb:3306`，不需要宿主机的 Python 虚拟环境、cron 或额外开放数据库端口。
@@ -264,10 +322,10 @@ docker compose run --rm --no-deps -T -v "$PWD/vault/tests:/app/tests:ro" app \
 
 | 端口变量与默认值 | 功能 | 生产默认绑定 |
 | --- | --- | --- |
-| `NGINX_PORT=80`、`NGINX_HTTPS_PORT=443` | 首页及 API，443 仅生产 | 全部 IPv4 接口 |
-| `NGINX_VAULT_PORT=8000`、`NGINX_VAULT_SMART_CLOCK_PORT=8010` | Vault 和 Smart Clock | 全部 IPv4 接口，HTTPS |
-| `NGINX_VAULT_SWIFT_PORT=8050`、`NGINX_VAULT_IMAGE_PORT=9000` | Swift 备用代理和图片站点 | 全部 IPv4 接口，HTTPS |
-| `MQTTS_PORT=8883`、`MQTTS_WS_PORT=9011` | MQTT TLS 和 WSS | 全部 IPv4 接口 |
+| `NGINX_PORT=80`、`NGINX_HTTPS_PORT=443` | 首页及 API，443 仅生产 | IPv4 + IPv6 |
+| `NGINX_VAULT_PORT=8000`、`NGINX_VAULT_SMART_CLOCK_PORT=8010` | Vault 和 Smart Clock | IPv4 + IPv6，HTTPS |
+| `NGINX_VAULT_SWIFT_PORT=8050`、`NGINX_VAULT_IMAGE_PORT=9000` | Swift 备用代理和图片站点 | IPv4 + IPv6，HTTPS |
+| `MQTTS_PORT=8883`、`MQTTS_WS_PORT=9011` | MQTT TLS 和 WSS | IPv4 + IPv6 |
 | `MQTT_PORT=1883`、`MQTT_WS_PORT=9010` | 明文 MQTT 和 WebSocket | 127.0.0.1 |
 | `DB_PORT=3306`、`APP_PORT=9090`、`MQTT_CLIENT_PORT=8044` | 直连数据库、Vault、Swift | 127.0.0.1 |
 

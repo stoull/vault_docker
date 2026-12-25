@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Vault Compose 入口。交给 Compose 解析环境文件，不 source 密码或输出完整配置。"""
 import argparse
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
@@ -62,6 +63,14 @@ def check_weather(service, production, once=False):
     return True
 
 
+def bindings_overlap(host, other):
+    # 省略 host_ip 表示 Docker 默认的双栈发布。显式通配地址只覆盖同一地址族。
+    if not host or not other:
+        return True
+    left, right = ip_address(host), ip_address(other)
+    return left.version == right.version and (left == right or left.is_unspecified or right.is_unspecified)
+
+
 def check(services, production):
     errors = []
 
@@ -87,11 +96,12 @@ def check(services, production):
     for name, service in services.items():
         for port in service.get("ports", []):
             number = port["published"]
-            host = port.get("host_ip", "0.0.0.0")
-            for other_host, other_service in published.get(number, []):
-                if host == other_host or "0.0.0.0" in (host, other_host):
+            host = port.get("host_ip")
+            bindings = published.setdefault((port.get("protocol", "tcp"), number), [])
+            for other_host, other_service in bindings:
+                if bindings_overlap(host, other_host):
                     errors.append(f"{name} 与 {other_service} 重复发布宿主机端口 {number}")
-            published.setdefault(number, []).append((host, name))
+            bindings.append((host, name))
         for mount in service.get("volumes", []):
             if mount["type"] != "bind":
                 continue
@@ -172,6 +182,10 @@ def check(services, production):
     if not re.fullmatch(r"[a-zA-Z0-9.-]+", nginx["NGINX_HOST"]):
         errors.append("NGINX_HOST 只能填写主机名，不含协议、端口或路径")
     if production:
+        for service, setting in (("nginx", "NGINX_BIND_IP"), ("mosquitto", "MQTTS_BIND_IP")):
+            ports = [p for p in services[service]["ports"] if service == "nginx" or p["target"] in (8883, 9011)]
+            address = ports[0].get("host_ip") or "Docker 默认双栈（请确认 IPv6 防火墙和端口映射）"
+            print(f"{setting} → {address}，TCP 端口 {', '.join(p['published'] for p in ports)}")
         if nginx["NGINX_HOST"] in ("localhost", "127.0.0.1"):
             errors.append("请设置生产域名 NGINX_HOST")
         certs = mounts["/etc/nginx/certs"]

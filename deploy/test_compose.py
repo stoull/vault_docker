@@ -186,9 +186,49 @@ class ComposeTest(unittest.TestCase):
             self.assertEqual(services["nginx"]["environment"]["NGINX_PORT"], "80")
             self.assertTrue(next(v["read_only"] for v in services["nginx"]["volumes"] if v["target"].endswith("/shared_data")))
         self.assertTrue(all(p["host_ip"] == "127.0.0.1" for s in local.values() for p in s.get("ports", [])))
-        self.assertEqual(len(prod["nginx"]["ports"]), 6)
         self.assertEqual(prod["app"]["environment"]["CONFIG_CLASS"], "config.ProductionConfig")
         self.assertEqual(prod["mosquitto"]["environment"]["MOSQUITTO_REQUIRE_TLS"], "true")
+
+    def test_production_dual_stack_ingress(self):
+        self.update(NGINX_HTTPS_PORT=10443, MQTTS_PORT=18883, MQTTS_WS_PORT=19011)
+        model = json.loads(self.run_cli("production", "compose", "--profile", "weather",
+                                       "config", "--format", "json").stdout)
+        network = model["networks"]["app-network"]
+        self.assertEqual(network["driver"], "bridge")
+        self.assertFalse(network.get("enable_ipv6", False))
+        # 只有公网入口省略 host_ip，保留 Docker 对 IPv4 容器的双栈转发。
+        bindings = {name: sorted((p["target"], int(p["published"]), p.get("host_ip")) for p in s["ports"])
+                    for name, s in model["services"].items() if s.get("ports")}
+        self.assertEqual(bindings, {
+            "nginx": [(80, 80, None), (443, 10443, None), (8000, 8000, None), (8010, 8010, None),
+                      (8050, 8050, None), (9000, 9000, None)],
+            "mosquitto": [(1883, 1883, "127.0.0.1"), (8883, 18883, None),
+                          (9010, 9010, "127.0.0.1"), (9011, 19011, None)],
+            "app": [(9090, 9090, "127.0.0.1")],
+            "mariadb": [(3306, 3306, "127.0.0.1")],
+            "mqtt_client": [(8044, 8044, "127.0.0.1")],
+        })
+
+    def test_production_explicit_binds(self):
+        for nginx, mqtt in (("127.0.0.1", "192.0.2.1"), ("0.0.0.0", ""), ("", "0.0.0.0")):
+            with self.subTest(nginx=nginx, mqtt=mqtt):
+                self.env.update(NGINX_BIND_IP=nginx, MQTTS_BIND_IP=mqtt)
+                model = self.model("production")
+                self.assertEqual({p.get("host_ip") for p in model["nginx"]["ports"]}, {nginx or None})
+                self.assertEqual({p["target"]: p.get("host_ip") for p in model["mosquitto"]["ports"]},
+                                 {1883: "127.0.0.1", 9010: "127.0.0.1", 8883: mqtt or None, 9011: mqtt or None})
+
+    def test_production_bind_conflicts(self):
+        self.update(MQTTS_PORT=443)
+        # 测试环境无证书，预检还会报告缺少证书。这里只检查端口诊断。
+        for nginx, mqtt, conflict in (("", "127.0.0.1", True), ("", "[::1]", True),
+                                      ("0.0.0.0", "[::1]", False), ("[::]", "[::1]", True),
+                                      ("[::]", "127.0.0.1", False), ("0.0.0.0", "127.0.0.1", True)):
+            with self.subTest(nginx=nginx, mqtt=mqtt):
+                self.env.update(NGINX_BIND_IP=nginx, MQTTS_BIND_IP=mqtt)
+                result = self.run_cli("production", "check", success=False)
+                self.assertIn("server.pem", result.stderr)
+                self.assertEqual("重复发布宿主机端口 443" in result.stderr, conflict)
 
     def test_preflight(self):
         self.run_cli("local", "check")

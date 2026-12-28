@@ -8,7 +8,7 @@
 
 可选服务 `weather_getter` 复用 Vault 镜像，默认关闭。启用前请按[天气采集](Vault部署与调试手册.md#天气采集)迁移密钥和地点，停用原有宿主机 cron。
 
-[镜像版本管理](Vault部署与调试手册.md#镜像版本管理)使用根目录环境文件中的 `VAULT_APP_TAG` 和 `MQTT_CLIENT_TAG`。用 `./deploy.py production images` 核对生产镜像。三个 `build-multiarch.sh` 默认只预览，发布时需加 `--push`。
+在构建机用 [`./release.sh 0.4 --dry-run`](release.sh) 预览三个自建镜像。将 `0.4` 换成本次版本，确认后用 `./release.sh 0.4 --push` 构建并推送。MQTT 客户端还会更新远端 `latest`。服务器按[镜像版本管理](Vault部署与调试手册.md#镜像版本管理)单独设置版本，用 `./deploy.py production images` 核对。
 
 ## 本地调试
 

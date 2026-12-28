@@ -3,6 +3,7 @@ import json
 import importlib.util
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,68 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="vault release ")
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+        self.log = self.base / "buildx.log"
+        # 只允许真实的 Compose 配置解析。所有 Buildx 调用都在临时目录记录。
+        docker = self.base / "docker"
+        docker.write_text("""#!/bin/sh
+case "$*" in
+    "compose --env-file "*"-f docker-compose.images.yml config --format json") exec "$REAL_DOCKER" "$@" ;;
+esac
+[ "$1" = buildx ] || exit 1
+echo "$@" >> "$HOME/buildx.log"
+if [ -n "$FAIL_SERVICE" ]; then
+    case "$*" in *"--push "*/"$FAIL_SERVICE") exit 23 ;; esac
+fi
+exit 0
+""")
+        docker.chmod(0o755)
+        self.env = dict(HOME=str(self.base), REAL_DOCKER=shutil.which("docker"),
+                        PATH=f"{self.base}{os.pathsep}{os.environ['PATH']}",
+                        DOCKER_CONFIG=os.getenv("DOCKER_CONFIG", str(Path.home() / ".docker")))
+
+    def release(self, *args, status=0):
+        result = subprocess.run([str(ROOT / "release.sh"), *args], env=self.env,
+                                cwd=self.base, capture_output=True, text=True)
+        self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_preview_isolated_from_deployment(self):
+        self.env.update(DEPLOY_ENV_FILE="missing.env", APP_IMAGE="wrong/app:v1",
+                        MQTT_CLIENT_IMAGE="wrong/client:v1", VAULT_NGINX_REPOSITORY="wrong/nginx",
+                        VAULT_PYTHON_IMAGE="wrong/python:v1")
+        for args in ((), ("--dry-run",)):
+            output = self.release("v1.0-rc.1", *args)
+            for repo in ("vault-app", "mqtt_client", "vault-nginx"):
+                self.assertIn(f"多架构发布目标 stoull/{repo}:v1.0-rc.1", output)
+            self.assertNotIn("wrong/", output)
+            self.assertFalse(self.log.exists())
+
+    def test_reject_invalid_arguments(self):
+        for args in ((), ("--push",), ("",), ("bad:tag", "--push"), ("x" * 123,),
+                     ("0.4", "--pu"), ("0.4", "--push", "--dry-run")):
+            with self.subTest(args=args):
+                self.release(*args, status=2)
+        self.assertFalse(self.log.exists())
+
+    def test_push_and_stop_on_failure(self):
+        self.release("0.4", "--push")
+        pushes = [line for line in self.log.read_text().splitlines() if "--push" in line]
+        self.assertEqual(len(pushes), 3)
+        for command, repo in zip(pushes, ("vault-app", "mqtt_client", "vault-nginx")):
+            self.assertIn(f"-t stoull/{repo}:0.4 ", command)
+            self.assertIn("--platform linux/amd64,linux/arm64", command)
+        self.assertIn("-t stoull/mqtt_client:latest ", pushes[1])
+        self.log.write_text("")
+        self.env["FAIL_SERVICE"] = "mqtt_client"
+        self.release("0.4", "--push", status=23)
+        self.assertNotIn("vault-nginx", self.log.read_text())
 
 
 class ComposeTest(unittest.TestCase):

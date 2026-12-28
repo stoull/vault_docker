@@ -71,6 +71,10 @@ VAULT_APP_TAG=0.3
 
 ### 预览与发布
 
+**一起发布三个镜像。** 在构建机执行 [`./release.sh 0.4 --dry-run`](release.sh)，把 `0.4` 换成本次版本。脚本从 `.env.example` 读取仓库和基础镜像，忽略终端中已有的镜像设置，不修改部署配置。核对[发布目标与标签](镜像构建与服务器升级手册.md)后，用 `./release.sh 0.4 --push` 推送三个镜像。MQTT 客户端还会更新远端 `latest`。
+
+**单独发布或使用自定义仓库。** 下面的命令可分别核对部署镜像和各个构建脚本的发布目标。
+
 ```sh
 ./deploy.py local images
 ./deploy.py production images

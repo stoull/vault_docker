@@ -3,6 +3,7 @@ from sqlalchemy import inspect
 from app.blueprints.api import auth_models, vault_db_helper
 from app.blueprints.image_service import image_db_initializer as images
 from app.blueprints.smart_clock import home_db, home_model, device_models, weather_models
+from app.blueprints.smart_clock.weather_tips import models as weather_tips
 from wsgi import app
 
 home = home_db.db_manager.engine
@@ -13,7 +14,7 @@ if not mqtt_tables.issubset(inspect(home).get_table_names()):
 
 for model in (vault_db_helper, auth_models):
     model.Base.metadata.create_all(vault_db_helper.db_manager.engine)
-for model in (home_model, device_models, weather_models):
+for model in (home_model, device_models, weather_models, weather_tips):
     model.Base.metadata.create_all(home)
 with app.app_context():
     images.init_db()

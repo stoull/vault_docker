@@ -1,5 +1,8 @@
+import time
+
 from flask import Blueprint, request, jsonify
 from loguru import logger
+from sqlalchemy.exc import SQLAlchemyError
 
 from ...response import (
     ApiResponse,
@@ -11,6 +14,8 @@ from ...response import (
 )
 
 from .home_db import db_manager
+from .weather_tips import location_ids
+from .weather_tips.store import read_snapshot
 from .home_model import HomeClimate, AirConditioner, HomePod, ScreenLog, Note, Fridge
 from .home_db_helper import (read_home_climate_last_records_with_minutes,
                              read_home_climate_records_with_period, read_home_fridge_records_with_period,
@@ -19,6 +24,26 @@ from .home_db_helper import (read_home_climate_last_records_with_minutes,
 from ...utils import get_param, is_date_format_valid
 
 clock_bp = Blueprint('smart_clock', __name__, url_prefix='/smart-clock')
+
+
+@clock_bp.get('/weather/tips')
+def get_weather_tips():
+    room = request.args.get('location_id', type=int)
+    limit = request.args.get('limit', type=int) if 'limit' in request.args else 3
+    if not room or room < 1 or limit not in (1, 2, 3):
+        return ApiResponse.error(message="location_id 必须是正整数，limit 取 1～3")
+    try:
+        if room not in location_ids():
+            return ApiResponse.error(message="该位置未配置天气提示", code=404)
+        with db_manager.session_scope() as session:
+            data = read_snapshot(session, room, limit, int(time.time()))
+    except (SQLAlchemyError, ValueError) as error:
+        logger.warning("读取天气提示失败 {}", type(error).__name__)
+        return ApiResponse.error(message="暂时无法读取天气提示", code=503)
+    response, code = ApiResponse.success(data=data)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response, code
+
 
 @clock_bp.route('/health', methods=['GET'])
 def api_health():

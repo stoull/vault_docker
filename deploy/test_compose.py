@@ -327,6 +327,35 @@ class ComposeTest(unittest.TestCase):
         self.update(DB_PORT=9090)
         self.assertIn("重复发布", self.run_cli("local", "check", success=False).stderr)
 
+    def test_weather_tips_key_is_only_in_analysis_service(self):
+        self.update(DEEPSEEK_API_KEY="mock-only", WEATHER_TIPS_LOCATION_IDS="3,4",
+                    WEATHER_TIPS_AI_PROVIDER="newapi", NEWAPI_API_KEY="gateway-only",
+                    NEWAPI_MODEL="deepseek-flash", NEWAPI_BASE_URL="https://ai.joinet-energy.com/v1")
+        for mode in ("local", "production"):
+            services = json.loads(self.run_cli(
+                mode, "compose", "--profile", "weather", "--profile", "weather-tips",
+                "config", "--format", "json").stdout)["services"]
+            tips = services["weather_tips"]
+            self.assertEqual(tips["image"], services["app"]["image"])
+            self.assertEqual(tips["environment"]["DEEPSEEK_API_KEY"], "mock-only")
+            self.assertEqual(tips["environment"]["WEATHER_TIPS_AI_PROVIDER"], "newapi")
+            self.assertEqual(tips["environment"]["NEWAPI_API_KEY"], "gateway-only")
+            self.assertEqual(tips["environment"]["NEWAPI_MODEL"], "deepseek-flash")
+            self.assertEqual(tips["environment"]["NEWAPI_BASE_URL"], "https://ai.joinet-energy.com/v1")
+            self.assertFalse(tips.get("ports"))
+            self.assertEqual(services["app"]["environment"]["WEATHER_TIPS_LOCATION_IDS"], "3,4")
+            for name, service in services.items():
+                if name != "weather_tips":
+                    self.assertNotIn("DEEPSEEK_API_KEY", service.get("environment", {}))
+                    self.assertNotIn("NEWAPI_API_KEY", service.get("environment", {}))
+        check = self.run_cli("local", "check")
+        self.assertNotIn("mock-only", check.stdout + check.stderr)
+        self.assertNotIn("gateway-only", check.stdout + check.stderr)
+        self.update(WEATHER_TIPS_AI_PROVIDER="unknown")
+        self.assertIn("WEATHER_TIPS_AI_PROVIDER", self.run_cli("local", "check", success=False).stderr)
+        self.update(WEATHER_TIPS_LOCATION_IDS="-3")
+        self.assertIn("WEATHER_TIPS_LOCATION_IDS", self.run_cli("local", "check", success=False).stderr)
+
     def test_weather_profile_and_preflight(self):
         self.assertNotIn("weather_getter", self.model("local"))
         for mode in ("local", "production"):

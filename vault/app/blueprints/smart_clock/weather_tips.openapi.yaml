@@ -1,0 +1,244 @@
+openapi: 3.0.3
+info:
+  title: Smart Clock 重要天气提示
+  version: 1.0.0
+  description: 读取指定室内位置的最新天气提示。后台每 30 分钟分析一次，建议客户端每 5 分钟刷新。查询不触发模型调用。
+servers:
+  - url: http://127.0.0.1:9090
+    description: 本机直连。其他设备请替换为部署方提供的服务地址。
+paths:
+  /smart-clock/weather/tips:
+    get:
+      operationId: getWeatherTips
+      summary: 查询重要天气提示
+      description: 按优先级返回仍有效的提示。partial 时仍可展示，items 为空时清空旧提示。每条提示到达自己的 expires_at 时隐藏。
+      security: []
+      parameters:
+        - name: location_id
+          in: query
+          required: true
+          description: 已启用天气提示的室内位置 ID
+          schema: {type: integer, format: int64, minimum: 1}
+          example: 3
+        - name: limit
+          in: query
+          required: false
+          description: 最多返回的提示条数。单行显示可用 1。
+          schema: {type: integer, enum: [1, 2, 3], default: 3}
+          example: 3
+      responses:
+        '200':
+          description: 查询成功。暂无提示或暂无有效快照也返回 200。
+          headers:
+            Cache-Control:
+              schema: {type: string, example: 'private, no-store'}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WeatherTipsResponse'
+              examples:
+                partial:
+                  summary: 室内数据过期，仍可展示降温提示
+                  value:
+                    success: true
+                    code: 200
+                    message: 操作成功
+                    timestamp: '2026-12-30T10:21:56.870542+00:00'
+                    data:
+                      location_id: 3
+                      timezone: Asia/Shanghai
+                      status: partial
+                      sources: {indoor: stale, realtime: fresh, forecast: fresh}
+                      generated_at: '2026-12-30T18:19:12+08:00'
+                      expires_at: '2026-12-30T18:54:12+08:00'
+                      items:
+                        - id: '3:6958813:temperature_drop:2027-01-01'
+                          type: temperature_drop
+                          level: high
+                          text: 后天最高温预计比明天低约6℃，记得添衣
+                          text_source: ai
+                          target_date: '2027-01-01'
+                          expires_at: '2026-12-30T18:54:12+08:00'
+                          evidence_refs: [d1, d2]
+                          evidence:
+                            baseline_date: '2026-12-31'
+                            baseline_high_c: 23.11
+                            target_high_c: 17.41
+                            drop_c: 5.7
+                empty:
+                  summary: 数据有效，当前没有重要事件
+                  value:
+                    success: true
+                    code: 200
+                    message: 操作成功
+                    timestamp: '2026-12-30T10:31:00+00:00'
+                    data:
+                      location_id: 3
+                      timezone: Asia/Shanghai
+                      status: ok
+                      sources: {indoor: fresh, realtime: fresh, forecast: fresh}
+                      generated_at: '2026-12-30T18:30:45+08:00'
+                      expires_at: '2026-12-30T19:05:45+08:00'
+                      items: []
+                unavailable:
+                  summary: 位置已启用，暂无有效快照
+                  value:
+                    success: true
+                    code: 200
+                    message: 操作成功
+                    timestamp: '2026-12-30T10:18:00+00:00'
+                    data:
+                      location_id: 3
+                      timezone: Asia/Shanghai
+                      status: unavailable
+                      sources: {indoor: missing, realtime: missing, forecast: missing}
+                      generated_at: null
+                      expires_at: null
+                      items: []
+        '400':
+          description: 缺少位置 ID 或参数值无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                code: 400
+                message: location_id 必须是正整数，limit 取 1～3
+                timestamp: '2026-12-30T10:21:56.880919+00:00'
+                data: null
+                error_code: null
+        '404':
+          description: 该室内位置未启用天气提示
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                code: 404
+                message: 该位置未配置天气提示
+                timestamp: '2026-12-30T10:21:56.886143+00:00'
+                data: null
+                error_code: null
+        '503':
+          description: 服务暂时无法读取，请稍后重试
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                code: 503
+                message: 暂时无法读取天气提示
+                timestamp: '2026-12-30T10:22:00+00:00'
+                data: null
+                error_code: null
+components:
+  schemas:
+    WeatherTipsResponse:
+      type: object
+      required: [success, code, message, timestamp, data]
+      properties:
+        success: {type: boolean, enum: [true]}
+        code: {type: integer, enum: [200]}
+        message: {type: string}
+        timestamp: {type: string, format: date-time, description: 服务端响应时间（UTC）}
+        data:
+          $ref: '#/components/schemas/WeatherTips'
+    WeatherTips:
+      type: object
+      required: [location_id, timezone, status, sources, generated_at, expires_at, items]
+      properties:
+        location_id: {type: integer, format: int64, minimum: 1}
+        timezone: {type: string, description: 地点的时区名或固定 UTC 偏移, example: Asia/Shanghai}
+        status:
+          type: string
+          enum: [ok, partial, unavailable]
+          description: 全部来源有效、部分数据可用、无有效结果
+        sources:
+          type: object
+          required: [indoor, realtime, forecast]
+          properties:
+            indoor: {type: string, description: 室内环境, enum: [fresh, missing, stale, conflict]}
+            realtime: {type: string, description: 室外实况, enum: [fresh, missing, stale]}
+            forecast: {type: string, description: 天气预报, enum: [fresh, partial, missing, stale, pending]}
+        generated_at: {type: string, format: date-time, nullable: true, description: 本轮结果生成时间}
+        expires_at: {type: string, format: date-time, nullable: true, description: 本轮结果整体失效时间}
+        items:
+          type: array
+          description: 按优先级排列，空数组表示清空旧提示
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/WeatherTip'
+    WeatherTip:
+      type: object
+      required: [id, type, level, text, text_source, target_date, expires_at, evidence_refs, evidence]
+      properties:
+        id: {type: string, description: 用于去重，内容和有效期可能随刷新改变}
+        type:
+          type: string
+          enum: [temperature_drop, rain_now, rain_expected, indoor_humid]
+          description: 降温、当前有雨、预计有雨、室内持续潮湿
+        level: {type: string, enum: [high, normal]}
+        text: {type: string, description: 可直接展示的中文纯文本}
+        text_source: {type: string, enum: [ai, template], description: 模型判断并经服务端校验或本地规则生成}
+        target_date: {type: string, format: date, description: 事件在当地的日期}
+        expires_at: {type: string, format: date-time, description: 本条到期时间，可能早于整体失效时间}
+        evidence_refs:
+          type: array
+          description: 本轮分析的依据编号
+          items: {type: string}
+        evidence:
+          description: 根据事件类型读取。降温可能比较每日最高温或相邻两天同一时刻的温度。
+          oneOf:
+            - $ref: '#/components/schemas/DailyDrop'
+            - $ref: '#/components/schemas/HourlyDrop'
+            - $ref: '#/components/schemas/RainNow'
+            - $ref: '#/components/schemas/RainExpected'
+            - $ref: '#/components/schemas/IndoorHumid'
+    DailyDrop:
+      type: object
+      required: [baseline_date, baseline_high_c, target_high_c, drop_c]
+      properties:
+        baseline_date: {type: string, format: date}
+        baseline_high_c: {type: number, description: 基准日最高温（℃）}
+        target_high_c: {type: number, description: 目标日最高温（℃）}
+        drop_c: {type: number, description: 降幅（℃）}
+    HourlyDrop:
+      type: object
+      required: [baseline_at, target_at, drop_c]
+      properties:
+        baseline_at: {type: string, format: date-time}
+        target_at: {type: string, format: date-time}
+        drop_c: {type: number, description: 降幅（℃）}
+    RainNow:
+      type: object
+      required: [observed_at, weather_id]
+      properties:
+        observed_at: {type: string, format: date-time}
+        weather_id: {type: integer, description: OpenWeather 天气代码}
+    RainExpected:
+      type: object
+      required: [start_at, end_at, peak_slot_pop]
+      properties:
+        start_at: {type: string, format: date-time}
+        end_at: {type: string, format: date-time}
+        peak_slot_pop: {type: number, minimum: 0, maximum: 1, description: 区间内单时段最高降水概率，0.8 表示 80%}
+    IndoorHumid:
+      type: object
+      required: [observed_at, humidity_pct, duration_minutes]
+      properties:
+        observed_at: {type: string, format: date-time}
+        humidity_pct: {type: number, minimum: 0, maximum: 100, description: 室内相对湿度百分比}
+        duration_minutes: {type: integer, minimum: 0, description: 持续分钟数}
+    ErrorResponse:
+      type: object
+      required: [success, code, message, timestamp, data, error_code]
+      properties:
+        success: {type: boolean, enum: [false]}
+        code: {type: integer, enum: [400, 404, 503]}
+        message: {type: string}
+        timestamp: {type: string, format: date-time}
+        data: {type: object, nullable: true, enum: [null]}
+        error_code: {type: string, nullable: true, enum: [null]}

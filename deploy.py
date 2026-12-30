@@ -253,7 +253,7 @@ def main():
     if args.action == "compose":
         return run(*args.args)
     # 管理命令也应看到已停用或独立启动的采集容器。
-    compose.extend(["--profile", "weather"])
+    compose.extend(["--profile", "weather", "--profile", "weather-tips"])
     if args.action == "init-tables":
         script = (ROOT / "deploy/init-tables.py").read_text(encoding="utf-8")
         return subprocess.run(compose + ["exec", "-T", "app", "python", "-"],
@@ -270,12 +270,20 @@ def main():
     print(f"模式 {args.mode}，项目 {model['name']}，环境文件 {path}", flush=True)
     if args.action == "images":
         for name, service in sorted(model["services"].items()):
-            note = "（可选）" if name == "weather_getter" else ""
+            note = "（可选）" if name in ("weather_getter", "weather_tips") else ""
             print(f"{name:16} {service['image']}{note}")
         return
     core = model["services"]
     weather = core.pop("weather_getter")
+    tips = core.pop("weather_tips")
+    rooms = tips["environment"]["WEATHER_TIPS_LOCATION_IDS"].strip()
     if args.action != "weather-once":
+        if rooms and not re.fullmatch(r"[1-9][0-9]{0,17}(?:\s*,\s*[1-9][0-9]{0,17})*", rooms):
+            sys.exit("WEATHER_TIPS_LOCATION_IDS 应为逗号分隔的室内位置正整数 ID")
+        if rooms and tips["environment"]["WEATHER_TIPS_AI_PROVIDER"].strip().lower() not in ("deepseek", "newapi"):
+            sys.exit("WEATHER_TIPS_AI_PROVIDER 只支持 deepseek 和 newapi")
+        if rooms and production and tips["image"].split("@")[0] == LEGACY_APP_IMAGE:
+            sys.exit("天气提示需要包含 weather_tips 的新 Vault 镜像，请检查 VAULT_APP_TAG 与 APP_IMAGE。")
         check(core, production)
     try:
         enabled = check_weather(weather, production, once=args.action == "weather-once")
@@ -311,6 +319,10 @@ def main():
                     enabled = False
             if not enabled:
                 run("stop", "weather_getter")
+            if rooms:
+                run("up", "-d", "--no-build", "--pull", "never", "--no-deps", "weather_tips")
+            else:
+                run("stop", "weather_tips")
         finally:
             run("ps", "-a")
 

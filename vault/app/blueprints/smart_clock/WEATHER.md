@@ -1,5 +1,7 @@
 # 天气地点
 
+智能时钟的[重要天气提示、DeepSeek 配置和用量查询](WEATHER_TIPS.md)独立于天气采集。
+
 Docker 部署使用独立的 `weather_getter` 服务。配置和 cron 切换步骤见[部署手册](../../../../Vault部署与调试手册.md#天气采集)。日常切换只需修改 `weather/locations.json` 中的 `"ACTIVE_LOCATION": "beijing"`。仅旧宿主机入口继续使用 `weather_config.py`。
 
 下次定时任务会同步所有配置，只采集选中的地点。实时天气入库成功后接口自动切换，预报独立重试。接口沿用最近 30 分钟的查询范围，持续采集失败时室外数据会为空。

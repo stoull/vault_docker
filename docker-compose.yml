@@ -152,6 +152,34 @@ services:
       start_period: 60s
       retries: 2
 
+  weather_tips:
+    <<: *service
+    profiles: [weather-tips]
+    extends: *app-image
+    init: true
+    command: ["python", "-u", "-m", "app.blueprints.smart_clock.weather_tips"]
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      DB_HOST: mariadb
+      DB_PORT: "3306"
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_DATABASE_HOME_CLIMATE: ${DB_DATABASE_HOME_CLIMATE}
+      WEATHER_FORECAST_INTERVAL_HOURS: ${WEATHER_FORECAST_INTERVAL_HOURS:-3}
+      WEATHER_TIPS_LOCATION_IDS: ${WEATHER_TIPS_LOCATION_IDS:-}
+      WEATHER_TIPS_AI_PROVIDER: ${WEATHER_TIPS_AI_PROVIDER:-deepseek}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      NEWAPI_BASE_URL: ${NEWAPI_BASE_URL:-https://ai.joinet-energy.com/v1}
+      NEWAPI_MODEL: ${NEWAPI_MODEL:-deepseek-flash}
+      NEWAPI_API_KEY: ${NEWAPI_API_KEY:-}
+      NEWAPI_INPUT_CNY_PER_MILLION: ${NEWAPI_INPUT_CNY_PER_MILLION:-}
+      NEWAPI_CACHED_INPUT_CNY_PER_MILLION: ${NEWAPI_CACHED_INPUT_CNY_PER_MILLION:-}
+      NEWAPI_OUTPUT_CNY_PER_MILLION: ${NEWAPI_OUTPUT_CNY_PER_MILLION:-}
+
   app:
     <<: *service
     extends: *app-image
@@ -161,6 +189,7 @@ services:
       <<: *database
       TZ: ${TZ:-Asia/Shanghai}
       APP_ENV: development
+      WEATHER_TIPS_LOCATION_IDS: ${WEATHER_TIPS_LOCATION_IDS:-}
       CONFIG_CLASS: config.DevelopmentConfig
       SECRET_KEY: ${SECRET_KEY:?请配置随机 SECRET_KEY}
       IMAGE_SERVICE_AUTH_CODE: ${IMAGE_SERVICE_AUTH_CODE:-}

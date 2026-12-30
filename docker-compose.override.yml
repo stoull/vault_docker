@@ -11,6 +11,9 @@ services:
   weather_getter:
     image: ${COMPOSE_PROJECT_NAME}-app:local
     pull_policy: never
+  weather_tips:
+    image: ${COMPOSE_PROJECT_NAME}-app:local
+    pull_policy: never
   mqtt_client:
     extends: {file: docker-compose.images.yml, service: vault_mqtt_client}
     image: ${COMPOSE_PROJECT_NAME}-mqtt-client:local

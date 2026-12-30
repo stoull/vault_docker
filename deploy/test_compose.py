@@ -191,6 +191,9 @@ class ComposeTest(unittest.TestCase):
                 self.assertFalse(any("PASSWORD" in arg for arg in command))
 
     def test_mqtt_standalone_env(self):
+        subprocess.run(["bash", "-ec", 'source "$1"; test "$MQTT_ENV_TOPICS" = "home/+/env/+/state,home/+/env/+/metrics"',
+                        "bash", str(ROOT / "mqtt_client/load_env.sh")],
+                       env=dict(self.env, MQTT_ENV_FILE=str(ROOT / "mqtt_client/.env.example")), check=True)
         path = self.base / "mqtt.env"
         path.write_text("MQTT_PASSWORD='value with $ and # and ='\r\nDB_PASSWORD=ignored\nMQTT_TOPIC=last")
         command = 'set -eu; source "$1"; test "$MQTT_PASSWORD" = \'value with $ and # and =\'; ' \

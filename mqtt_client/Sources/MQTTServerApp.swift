@@ -104,13 +104,8 @@ class MQTTServerApp {
             
             // 保存到数据库
             databaseService.saveMessage(topic: topic, payload: messageString)
-                .whenComplete { result in
-                    switch result {
-                    case .success:
-                        self.logger.info("消息已保存到数据库")
-                    case .failure(let error):
-                        self.logger.error("保存消息失败: \(error)")
-                    }
+                .whenFailure { error in
+                    self.logger.error("保存消息失败: \(topic) \(error)")
                 }
             
         case .failure(let error):

@@ -294,7 +294,7 @@ class DatabaseService {
                 logger.warning("无效的环境主题或时间，尝试保留原文: \(topic)")
                 return saveToDefaultTable(topic: topic, payload: payload, connection: connection)
             }
-            return message.save(on: connection).flatMapError { error in
+            return message.save(on: connection, logger: logger).flatMapError { error in
                 self.logger.error("环境数据写入失败，尝试保留原文: \(topic) \(error)")
                 return self.saveToDefaultTable(topic: topic, payload: payload, connection: connection)
             }
@@ -520,7 +520,7 @@ class DatabaseService {
             MySQLData(string: topic),
             MySQLData(string: payload)
         ]).map { _ in
-            self.logger.debug("消息已插入默认表: topic=\(topic)")
+            self.logger.info("原文已保存到 mqtt_messages topic=\(topic)")
         }.flatMapError { error in
             self.logger.error("插入消息失败: \(error)，触发重连")
             self.triggerReconnect()

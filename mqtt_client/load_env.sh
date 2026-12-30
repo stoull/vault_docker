@@ -13,7 +13,7 @@ load_mqtt_environment() {
         [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
         key=${line%%=*}
         case "$key" in
-            MQTT_HOST|MQTT_PORT|MQTT_USERNAME|MQTT_PASSWORD|MQTT_CLIENT_ID|MQTT_TOPIC|MQTT_TOPICS|MQTT_USE_SSL|MQTT_KEEP_ALIVE|DB_HOST|DB_PORT|DB_USERNAME|DB_PASSWORD|DB_DATABASE|LOG_STDOUT) ;;
+            MQTT_HOST|MQTT_PORT|MQTT_USERNAME|MQTT_PASSWORD|MQTT_CLIENT_ID|MQTT_TOPIC|MQTT_TOPICS|MQTT_ENV_TOPICS|MQTT_USE_SSL|MQTT_KEEP_ALIVE|DB_HOST|DB_PORT|DB_USERNAME|DB_PASSWORD|DB_DATABASE|LOG_STDOUT) ;;
             *) echo "请检查 MQTT 环境文件中的变量名" >&2; return 1 ;;
         esac
         [[ "$line" == *=* ]] || { echo "请使用 KEY=value 格式" >&2; return 1; }

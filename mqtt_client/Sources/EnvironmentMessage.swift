@@ -1,11 +1,15 @@
 import Foundation
+import Logging
 import MySQLNIO
 import NIO
 
 /// ESP32 的同一个设备主题会先发多路传感器读数，再发一条整机指标。
 struct EnvironmentMessage {
     enum Kind: String { case state, metrics }
-    enum MappingError: Error { case unknownLocationOrSensor, unknownOrAmbiguousDevice }
+    enum MappingError: Error {
+        case invalidReading, missingDeviceIdentifier, invalidResetReason
+        case unknownLocationOrSensor, unknownOrAmbiguousDevice
+    }
 
     private let kind: Kind
     private let location: String
@@ -44,14 +48,23 @@ struct EnvironmentMessage {
         return MySQLData(double: value)
     }
 
-    func save(on connection: MySQLConnection) -> EventLoopFuture<Void> {
+    func save(on connection: MySQLConnection, logger: Logger) -> EventLoopFuture<Void> {
         switch kind {
-        case .state: return saveReading(on: connection)
-        case .metrics: return saveMetrics(on: connection)
+        case .state: return saveReading(on: connection, logger: logger)
+        case .metrics: return saveMetrics(on: connection, logger: logger)
         }
     }
 
-    private func saveReading(on connection: MySQLConnection) -> EventLoopFuture<Void> {
+    // INSERT ... WHERE NOT EXISTS 去重时也会返回成功，用本次执行的影响行数判断。
+    private func insert(_ sql: String, _ params: [MySQLData], on connection: MySQLConnection,
+                        logger: Logger, destination: String) -> EventLoopFuture<Void> {
+        connection.query(sql, params, onRow: { _ in }, onMetadata: { result in
+            let action = result.affectedRows == 0 ? "跳过重复采样" : "环境数据已写入"
+            logger.info("\(action) \(destination) utc=\(createdAt)")
+        })
+    }
+
+    private func saveReading(on connection: MySQLConnection, logger: Logger) -> EventLoopFuture<Void> {
         let fields = [
             ["temperature", "temp"], ["humidity", "humi", "hum"], ["illuminance", "lux", "light"],
             ["pm25", "pm_25"], ["co2"], ["hcho", "formaldehyde"], ["tvoc"], ["pressure"],
@@ -60,7 +73,7 @@ struct EnvironmentMessage {
         let measurements = fields.map(number)
         guard let id = text(["sensor_id", "sensorId"]).flatMap(Int.init), id > 0,
               measurements.contains(where: { $0.buffer != nil }) else {
-            return connection.eventLoop.makeFailedFuture(MappingError.unknownLocationOrSensor)
+            return connection.eventLoop.makeFailedFuture(MappingError.invalidReading)
         }
         // 设备主题的末段不是传感器编号。用 0.3 已有的注册信息解析外键。
         let lookup = """
@@ -99,11 +112,12 @@ struct EnvironmentMessage {
             var params = [MySQLData(int: root), roomID, sensor, MySQLData(int: typeID)]
             params += measurements
             params += [time, MySQLData(string: originalTime), roomID, sensor, time]
-            return connection.query(insert, params).map { _ in () }
+            return self.insert(insert, params, on: connection, logger: logger,
+                               destination: "environment_readings location_id=\(room) sensor_id=\(id) sensor_type=\(typeID)")
         }
     }
 
-    private func saveMetrics(on connection: MySQLConnection) -> EventLoopFuture<Void> {
+    private func saveMetrics(on connection: MySQLConnection, logger: Logger) -> EventLoopFuture<Void> {
         let uid = text(["unique_id", "uniqueId"]) ?? ""
         let key: MySQLData
         if !uid.isEmpty {
@@ -111,10 +125,10 @@ struct EnvironmentMessage {
         } else if let numericID = Int(device), numericID > 0 {
             key = MySQLData(int: numericID)
         } else {
-            return connection.eventLoop.makeFailedFuture(MappingError.unknownOrAmbiguousDevice)
+            return connection.eventLoop.makeFailedFuture(MappingError.missingDeviceIdentifier)
         }
         guard let reset = text(["reset_reason"]).flatMap(Int.init) else {
-            return connection.eventLoop.makeFailedFuture(MappingError.unknownOrAmbiguousDevice)
+            return connection.eventLoop.makeFailedFuture(MappingError.invalidResetReason)
         }
         // ESP32 主题通常只带唯一标识的后六位，不能用后缀模糊匹配。
         let lookup = """
@@ -154,7 +168,8 @@ struct EnvironmentMessage {
             params += integers.map { text([$0]).flatMap(Int.init).map { MySQLData(int: $0) } ?? .null }
             params += decimals.map { number([$0]) }
             params += [deviceID, time]
-            return connection.query(insert, params).map { _ in () }
+            return self.insert(insert, params, on: connection, logger: logger,
+                               destination: "edge_device_metric location_id=\(room) device_id=\(id)")
         }
     }
 }

@@ -17,10 +17,12 @@ enum Configuration {
     static let mqttTopic = ProcessInfo.processInfo.environment["MQTT_TOPIC"] ?? "test/data"
     // 支持多个主题，用逗号分隔，例如: "test/data,sensor/temperature,device/status"
     static let mqttTopics: [String] = {
-        let topicsString = ProcessInfo.processInfo.environment["MQTT_TOPICS"]
-            ?? "\(mqttTopic),home/+/env/+/state,home/+/env/+/metrics"
+        let env = ProcessInfo.processInfo.environment
+        let topics = env["MQTT_TOPICS"] ?? mqttTopic
+        // 独立运行时也兼容仅指定旧主题的配置。Compose 可能已合并两组订阅。
+        let environmentTopics = env["MQTT_ENV_TOPICS"] ?? "home/+/env/+/state,home/+/env/+/metrics"
         var seen = Set<String>()
-        return topicsString.split(separator: ",")
+        return (topics + "," + environmentTopics).split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && seen.insert($0).inserted }
     }()

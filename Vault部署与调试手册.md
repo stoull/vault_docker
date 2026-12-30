@@ -215,7 +215,7 @@ docker compose run --rm --no-deps -T -v "$PWD/vault/tests:/app/tests:ro" app \
 
 **升级前先核对 IPv6 安全组和防火墙。** 旧版未指定绑定地址时只发布 IPv4。新版在同样配置下会向 Docker 请求默认的 IPv4 和 IPv6 端口映射。即使尚未添加 AAAA 记录，也可能有人直接通过 IPv6 地址访问。仅放行实际使用的[宿主机端口](#宿主机端口)。
 
-宿主机需要公网 IPv6 地址、可用路由和入站策略。Docker 通过默认开启的 `userland-proxy` 将 IPv6 连接转给 IPv4 容器，详见 [Docker 端口发布](https://docs.docker.com/engine/network/port-publishing/)。`app-network` 保持 IPv4，应用、数据库、明文 MQTT 和健康检查仍用原地址。代理转发时容器日志中的来源可能是网桥地址，依赖客户端 IP 的访问控制或限流需实测。
+宿主机需要公网 IPv6 地址、可用路由和入站策略。Docker 通过默认开启的 `userland-proxy` 将 IPv6 连接转给 IPv4 容器，详见 [Docker 端口发布](https://docs.docker.com/engine/network/port-publishing/)。`app-network` 保持 IPv4，应用、数据库、容器间的 MQTT 和健康检查仍用原地址。代理转发时容器日志中的来源可能是网桥地址，依赖客户端 IP 的访问控制或限流需实测。
 
 ### 设置和部署
 
@@ -241,7 +241,7 @@ MQTTS_BIND_IP=
 ./deploy.py production ps
 ```
 
-`check` 只展示预期配置。检查 `ps` 中公网端口是否同时出现 `0.0.0.0` 和 `[::]`，明文 MQTT 仍应只绑定本机。只有 IPv4 时，核对绑定变量、宿主机 IPv6、Docker 的默认绑定地址和 `userland-proxy` 设置。修改端口后需用 `up` 应用，单独 `restart` 不会更新映射。
+`check` 只展示预期配置。检查 `ps` 中双栈端口是否同时出现 `0.0.0.0` 和 `[::]`，单独检查 1883 的 IPv4 入口及来源限制，9010 默认仍只绑定本机。只有 IPv4 时，核对绑定变量、宿主机 IPv6、Docker 的默认绑定地址和 `userland-proxy` 设置。修改端口后需用 `up` 应用，单独 `restart` 不会更新映射。
 
 ### 从外网验证
 
@@ -315,7 +315,7 @@ done
 
 - **先备份**数据库、共享文件、Mosquitto 的 `config/passwd`、数据及证书。查看 [MariaDB 备份说明](mariadb/README.md)。默认备份脚本使用固定的三个库名，更名时需同步核对。核实原实例的 MariaDB 版本，避免在切换 Compose 时意外更换数据库版本。
 - 只维护当前模式选定的一份根目录环境文件。原 `.env` 仍能用于本地。要在原服务器使用生产模式，可用 `cp -n .env .env.production.local`，再按模板补齐域名和配置。原 `.env.development`、`.env.production`、`nginx/.env`、`mqtt_client/.env` 和 `vault/.env*` 不参与主 Compose 部署。
-- MQTT 原 `DB_USERNAME`、`DB_PASSWORD`、`DB_DATABASE` 取自根目录 `DB_USER`、`DB_PASSWORD`、`DB_DATABASE_HOME_CLIMATE`。迁移自定义的 `MQTT_CLIENT_ID`、`MQTT_TOPICS`、`MQTT_KEEP_ALIVE`。多个主题用逗号分隔，清空 `MQTT_TOPICS` 后使用 `MQTT_TOPIC`。单独的订阅账号可设置 `MQTT_USERNAME` 与 `MQTT_PASSWORD`，需事先创建并授权。
+- MQTT 原 `DB_USERNAME`、`DB_PASSWORD`、`DB_DATABASE` 取自根目录 `DB_USER`、`DB_PASSWORD`、`DB_DATABASE_HOME_CLIMATE`。迁移自定义的 `MQTT_CLIENT_ID`、`MQTT_TOPICS`、`MQTT_KEEP_ALIVE`。多个主题用逗号分隔，清空 `MQTT_TOPICS` 后使用 `MQTT_TOPIC`。Compose 追加 `MQTT_ENV_TOPICS`，默认订阅 `home/+/env/+/state` 和 `home/+/env/+/metrics`。详见 [MQTT 环境数据](mqtt_client/ReadMe.md#环境数据)。单独的订阅账号可设置 `MQTT_USERNAME` 与 `MQTT_PASSWORD`，需事先创建并授权。
 - 旧 `MQTT_WebSocket_PORT`、`MQTTS_WebSocket_PORT` 分别迁移为 `MQTT_WS_PORT`、`MQTTS_WS_PORT`。两种写法同时存在时优先使用新名称。
 - 从旧 Nginx 配置迁移 `NGINX_HOST`、端口及证书位置。证书目录和文件名分别使用 `NGINX_CERTS_PATH`、`SSL_CERT_FILE`、`SSL_KEY_FILE`。模式自动选择 `APP_ENV`、`CONFIG_CLASS`、`NGINX_ENV`、`SSL_ENABLED` 和 Broker 证书要求。旧 `DATABASE_URL` 不必复制，Compose 按数据库配置生成。旧 `MARIADB_ROOT_PASSWORD` 优先于 `DB_ROOT_PASSWORD`，保留一种即可。
 - 同一台机器复用数据时，先用原模式 `down`，核对目标环境的凭据和路径后再 `up`。保留原项目名，避免两个数据库实例打开同一目录。需要同时运行两套实例时，建议使用两个项目副本，分别配置 `COMPOSE_PROJECT_NAME`、全部发布端口及独立的数据库、共享目录和 Mosquitto 配置、数据与日志路径。自定义 Broker 配置目录需包含 `mosquitto.conf` 和 `acl.conf`。
@@ -330,10 +330,13 @@ done
 | `NGINX_VAULT_PORT=8000`、`NGINX_VAULT_SMART_CLOCK_PORT=8010` | Vault 和 Smart Clock | IPv4 + IPv6，HTTPS |
 | `NGINX_VAULT_SWIFT_PORT=8050`、`NGINX_VAULT_IMAGE_PORT=9000` | Swift 备用代理和图片站点 | IPv4 + IPv6，HTTPS |
 | `MQTTS_PORT=8883`、`MQTTS_WS_PORT=9011` | MQTT TLS 和 WSS | IPv4 + IPv6 |
-| `MQTT_PORT=1883`、`MQTT_WS_PORT=9010` | 明文 MQTT 和 WebSocket | 127.0.0.1 |
+| `MQTT_PORT=1883` | 明文 MQTT | 0.0.0.0（所有 IPv4 网卡） |
+| `MQTT_WS_PORT=9010` | 明文 WebSocket | 127.0.0.1 |
 | `DB_PORT=3306`、`APP_PORT=9090`、`MQTT_CLIENT_PORT=8044` | 直连数据库、Vault、Swift | 127.0.0.1 |
 
-本地默认均为 127.0.0.1。**原先通过局域网直连 1883、9010、3306 或 9090 的设备需要核对绑定地址**。可将相应的 `MQTT_BIND_IP`、`DB_BIND_IP`、`APP_BIND_IP` 改为指定网卡地址，并限制防火墙来源。生产设备优先使用 TLS。调整 `NGINX_BIND_IP`、`MQTTS_BIND_IP` 可限制生产入口。修改宿主机端口不影响容器内 `mariadb:3306`、`mosquitto:1883`、`app:9090` 和 `mqtt_client:8044`。内置 MQTT 订阅走 Docker 网络明文连接。本地无证书时 8883、9011 虽有端口映射，Broker 不监听。只提供部分证书会阻止启动。
+**生产升级前请先在云安全组限制 TCP 1883 的来源为设备公网出口 IP。** 旧环境文件中的 `MQTT_BIND_IP` 仅控制本地开发。生产使用 `MQTT_PRODUCTION_BIND_IP` 控制 1883，使用 `MQTT_WS_BIND_IP` 单独控制 9010。需要关闭公网明文入口时，将前者设为 `127.0.0.1` 后重新创建 Mosquitto。1883 的账号密码与消息明文传输，设备支持时优先迁移到验证证书的 8883。
+
+本地默认均为 127.0.0.1。调整 `NGINX_BIND_IP`、`MQTTS_BIND_IP` 可限制生产入口。修改宿主机端口不影响容器内 `mariadb:3306`、`mosquitto:1883`、`app:9090` 和 `mqtt_client:8044`。内置 MQTT 订阅走 Docker 网络明文连接。本地无证书时 8883、9011 虽有端口映射，Broker 不监听。只提供部分证书会阻止启动。
 
 ## 初始化、权限与健康检查
 

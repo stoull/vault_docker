@@ -288,6 +288,18 @@ class DatabaseService {
             )
         }
         
+        if matchesMQTTPattern(topic: topic, pattern: "home/+/env/+/state") ||
+            matchesMQTTPattern(topic: topic, pattern: "home/+/env/+/metrics") {
+            guard let message = EnvironmentMessage(topic: topic, payload: payload) else {
+                logger.warning("无效的环境主题或时间，尝试保留原文: \(topic)")
+                return saveToDefaultTable(topic: topic, payload: payload, connection: connection)
+            }
+            return message.save(on: connection).flatMapError { error in
+                self.logger.error("环境数据写入失败，尝试保留原文: \(topic) \(error)")
+                return self.saveToDefaultTable(topic: topic, payload: payload, connection: connection)
+            }
+        }
+
         // 匹配 sensor/dht22/+/data 模式
         // logger.info("匹配 sensor/dht22/+/data 模式 topic: \(topic)")
         if matchesMQTTPattern(topic: topic, pattern: "sensor/dht22/+/data") {

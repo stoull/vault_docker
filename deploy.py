@@ -182,6 +182,11 @@ def check(services, production):
     if not re.fullmatch(r"[a-zA-Z0-9.-]+", nginx["NGINX_HOST"]):
         errors.append("NGINX_HOST 只能填写主机名，不含协议、端口或路径")
     if production:
+        mqtt_port = next(p for p in services["mosquitto"]["ports"] if p["target"] == 1883)
+        mqtt_ip = mqtt_port.get("host_ip")
+        print(f"MQTT_PRODUCTION_BIND_IP → {mqtt_ip}，TCP 端口 {mqtt_port['published']}")
+        if not mqtt_ip or not ip_address(mqtt_ip).is_loopback:
+            warn("MQTT 1883 使用明文。请在云安全组仅放行设备出口 IP，并检查设备账号 ACL。")
         for service, setting in (("nginx", "NGINX_BIND_IP"), ("mosquitto", "MQTTS_BIND_IP")):
             ports = [p for p in services[service]["ports"] if service == "nginx" or p["target"] in (8883, 9011)]
             address = ports[0].get("host_ip") or "Docker 默认双栈（请确认 IPv6 防火墙和端口映射）"

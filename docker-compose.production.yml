@@ -10,8 +10,9 @@ services:
     environment:
       MOSQUITTO_REQUIRE_TLS: "true"
     ports: !override
-      - "${MQTT_BIND_IP:-127.0.0.1}:${MQTT_PORT:-1883}:1883"
-      - "${MQTT_BIND_IP:-127.0.0.1}:${MQTT_WS_PORT:-${MQTT_WebSocket_PORT:-9010}}:9010"
+      # 旧环境文件的 MQTT_BIND_IP 仅用于本地。生产单独发布设备的 IPv4 入口。
+      - "${MQTT_PRODUCTION_BIND_IP:-0.0.0.0}:${MQTT_PORT:-1883}:1883"
+      - "${MQTT_WS_BIND_IP:-127.0.0.1}:${MQTT_WS_PORT:-${MQTT_WebSocket_PORT:-9010}}:9010"
       - "${MQTTS_BIND_IP:+${MQTTS_BIND_IP}:}${MQTTS_PORT:-8883}:8883"
       - "${MQTTS_BIND_IP:+${MQTTS_BIND_IP}:}${MQTTS_WS_PORT:-${MQTTS_WebSocket_PORT:-9011}}:9011"
   nginx:

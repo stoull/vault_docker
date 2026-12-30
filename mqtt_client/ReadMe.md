@@ -23,6 +23,19 @@
 
 本地镜像提供 `GET /health`，默认宿主机地址为 `http://127.0.0.1:8044/health`。订阅成功且数据库健康时返回 200。Hub 0.1 镜像使用单独的兼容探针，查看 `./deploy.py production ps`。
 
+## 环境数据
+
+Compose 在已有 `MQTT_TOPICS` 后追加 `MQTT_ENV_TOPICS`，客户端去除重复项。生产服务器需要加载从本次源码构建的镜像（本次离线包使用 `stoull/mqtt_client:0.4.1`），并在 `.env.production.local` 中设置 `MQTT_CLIENT_IMAGE`。原版 0.4 缺少以下处理逻辑。离线更新时使用 `sudo ./deploy.py production compose up -d --no-deps --no-build --pull never --wait mosquitto mqtt_client`。
+
+| 主题 | 处理 |
+| --- | --- |
+| `home/+/env/+/state` | 从主题取地点编码，用 JSON 的 `sensor_id` 和登记类型解析传感器，将带有效采集时间的环境读数写入 `environment_readings`。同一设备可在相同时间上报多个传感器。 |
+| `home/+/env/+/metrics` | 按地点和完整 `unique_id` 查找设备，缺少标识时仅接受数字设备编号。将带 `created_at` 和 `reset_reason` 的设备运行指标写入 `edge_device_metric`。 |
+
+沿用 0.3 的家庭库结构和登记数据。部署到空库时先恢复包含 `location`、`sensor`、`sensor_type`、`edge_device` 和以上两张目标表的备份。客户端不会猜测外键或自动补登记信息。缺失映射、格式错误和写入异常会记录日志并尝试在 `mqtt_messages` 保留原文。数据时间按 UTC 写入，保留原始 ISO 时间。单个客户端重复收到同一地点、传感器、采集时间的读数时只写一条。
+
+在服务器项目根目录执行 `sudo python3 deploy/mqtt-samples.py` 可分别等待一条实时消息，默认超时 420 秒。加 `--include-retained` 允许查看历史保留消息。脚本隐藏设备和网络标识。收到消息只能证明 Broker 可以转发，仍需核对入库结果。
+
 ## 独立运行 Swift
 
 脱离 Compose 时，复制 [独立运行示例](.env.example) 为本目录的 `.env`，填写可访问的连接地址、账号和密码，再运行 `./run.sh`。也可用 `MQTT_ENV_FILE=/path/to/client.env ./run.sh` 指定配置。每行填写一个 `KEY=value`，不会展开变量或执行 shell 命令，已有进程变量优先。直接用 `swift run` 时请自行导出进程变量。

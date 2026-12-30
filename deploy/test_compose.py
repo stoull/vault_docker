@@ -265,7 +265,7 @@ class ComposeTest(unittest.TestCase):
         self.assertEqual(bindings, {
             "nginx": [(80, 80, None), (443, 10443, None), (8000, 8000, None), (8010, 8010, None),
                       (8050, 8050, None), (9000, 9000, None)],
-            "mosquitto": [(1883, 1883, "127.0.0.1"), (8883, 18883, None),
+            "mosquitto": [(1883, 1883, "0.0.0.0"), (8883, 18883, None),
                           (9010, 9010, "127.0.0.1"), (9011, 19011, None)],
             "app": [(9090, 9090, "127.0.0.1")],
             "mariadb": [(3306, 3306, "127.0.0.1")],
@@ -279,7 +279,27 @@ class ComposeTest(unittest.TestCase):
                 model = self.model("production")
                 self.assertEqual({p.get("host_ip") for p in model["nginx"]["ports"]}, {nginx or None})
                 self.assertEqual({p["target"]: p.get("host_ip") for p in model["mosquitto"]["ports"]},
-                                 {1883: "127.0.0.1", 9010: "127.0.0.1", 8883: mqtt or None, 9011: mqtt or None})
+                                 {1883: "0.0.0.0", 9010: "127.0.0.1", 8883: mqtt or None, 9011: mqtt or None})
+
+    def test_mqtt_upgrade_with_old_environment(self):
+        previous = ["test/updates", "sensor/dht22/+/data", "note/+/home"]
+        self.update(MQTT_TOPICS=",".join(previous), MQTT_BIND_IP="127.0.0.1")
+        # 已部署的环境文件不包含新增变量。
+        self.env_file.write_text("\n".join(line for line in self.env_file.read_text().splitlines()
+                                          if not line.startswith(("MQTT_PRODUCTION_BIND_IP=", "MQTT_WS_BIND_IP=",
+                                                                  "MQTT_ENV_TOPICS="))) + "\n")
+        for mode in ("local", "production"):
+            model = self.model(mode)
+            ports = {p["target"]: p.get("host_ip") for p in model["mosquitto"]["ports"]}
+            self.assertEqual(ports[1883], "0.0.0.0" if mode == "production" else "127.0.0.1")
+            self.assertEqual(ports[9010], "127.0.0.1")
+            self.assertEqual(model["mqtt_client"]["environment"]["MQTT_TOPICS"].split(","),
+                             previous + ["home/+/env/+/state", "home/+/env/+/metrics"])
+        self.assertIn("云安全组", self.run_cli("production", "check", success=False).stderr)
+        self.env.update(MQTT_PRODUCTION_BIND_IP="127.0.0.1")
+        ports = {p["target"]: p.get("host_ip") for p in self.model("production")["mosquitto"]["ports"]}
+        self.assertEqual(ports[1883], "127.0.0.1")
+        self.assertNotIn("云安全组", self.run_cli("production", "check", success=False).stderr)
 
     def test_production_bind_conflicts(self):
         self.update(MQTTS_PORT=443)

@@ -17,8 +17,12 @@ enum Configuration {
     static let mqttTopic = ProcessInfo.processInfo.environment["MQTT_TOPIC"] ?? "test/data"
     // 支持多个主题，用逗号分隔，例如: "test/data,sensor/temperature,device/status"
     static let mqttTopics: [String] = {
-        let topicsString = ProcessInfo.processInfo.environment["MQTT_TOPICS"] ?? mqttTopic
-        return topicsString.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let topicsString = ProcessInfo.processInfo.environment["MQTT_TOPICS"]
+            ?? "\(mqttTopic),home/+/env/+/state,home/+/env/+/metrics"
+        var seen = Set<String>()
+        return topicsString.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
     }()
     static let mqttUseSSL = ProcessInfo.processInfo.environment["MQTT_USE_SSL"] == "true"
     static let mqttKeepAlive = Int(ProcessInfo.processInfo.environment["MQTT_KEEP_ALIVE"] ?? "60") ?? 60
